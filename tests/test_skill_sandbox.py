@@ -17,6 +17,8 @@ from agent.helpudoc_agent.sandbox_runner import (
     INLINE_ENTRYPOINT_NAME,
     INLINE_MAX_EXECUTIONS_PER_AGENT_RUN,
     SANDBOX_TMP_SIZE_LIMIT,
+    _normalize_inline_inputs,
+    inline_missing_file_hint,
     INLINE_MAX_SOURCE_BYTES,
     INLINE_RUN_MARKER_NAME,
     InlineSandboxDisabledError,
@@ -782,19 +784,40 @@ def test_inline_requires_an_active_skill(tmp_path: Path, monkeypatch: pytest.Mon
         )
 
 
-def test_inline_requires_explicit_output_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_inline_read_only_run_needs_no_output_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Read-only analysis reports on stdout. Nothing is published without a listed path.
     _enable_inline(monkeypatch)
     skills_root, workspace = _inline_workspace(tmp_path)
 
-    with pytest.raises(SandboxExecutionError, match="INLINE_OUTPUTS_REQUIRED"):
-        run_inline_python_in_kubernetes(
-            skills_root=skills_root,
-            workspace_state=workspace,
-            inline_code="print('hi')\n",
-            batch_api=FakeBatchApi(),
-            core_api=FakeCoreApi(),
-            sandbox_config=_sandbox_config(),
-        )
+    result = run_inline_python_in_kubernetes(
+        skills_root=skills_root,
+        workspace_state=workspace,
+        inline_code="print('hi')\n",
+        batch_api=FakeBatchApi(),
+        core_api=FakeCoreApi(),
+        sandbox_config=_sandbox_config(),
+    )
+    assert result.mode == "inline"
+    assert result.output_files == []
+
+
+def test_inline_inputs_accept_the_file_tools_root_form() -> None:
+    # The agent's file tools show workspace files as "/name"; real calls use that form.
+    assert _normalize_inline_inputs(["/Monthly Report.xlsx", "/data/a.csv", "b.csv"]) == [
+        "Monthly Report.xlsx", "data/a.csv", "b.csv"
+    ]
+    with pytest.raises(SandboxExecutionError, match="outside the workspace"):
+        _normalize_inline_inputs(["/../secret.txt"])
+    with pytest.raises(SandboxExecutionError, match="INLINE_WORKSPACE_UNAVAILABLE"):
+        _normalize_inline_inputs(["/workspace/a.csv"])
+
+
+def test_inline_missing_file_hint_names_the_staged_path() -> None:
+    error = "Sandbox job 'j' failed.\nSTDERR:\nFileNotFoundError: [Errno 2] No such file or directory: '/Monthly Report.xlsx'"
+    hint = inline_missing_file_hint(error, ["Monthly Report.xlsx"])
+    assert "Open 'Monthly Report.xlsx'" in hint
+    assert "was not staged" in inline_missing_file_hint(error, ["other.csv"])
+    assert inline_missing_file_hint("Sandbox job 'j' failed.\nSTDERR:\nValueError: bad", ["a.csv"]) == ""
 
 
 @pytest.mark.parametrize(
@@ -1000,7 +1023,9 @@ def test_inline_rejects_absolute_and_control_output_paths(
     skills_root, workspace = _inline_workspace(tmp_path)
     batch_api = FakeBatchApi()
 
-    with pytest.raises(SandboxExecutionError, match="relative|outside"):
+    # "/etc/passwd" is read inside the workspace ("etc/passwd"), as for declared scripts, so it
+    # is refused as a missing workspace file; the host file is never reachable.
+    with pytest.raises(SandboxExecutionError, match="relative|outside|does not exist: etc/passwd"):
         run_inline_python_in_kubernetes(
             skills_root=skills_root,
             workspace_state=workspace,

@@ -8,6 +8,7 @@ import io
 import json
 import logging
 import os
+import re
 from pathlib import Path
 import shutil
 import stat
@@ -827,14 +828,10 @@ def _normalize_inline_outputs(
     output_paths: Iterable[str] | None,
     *,
     workspace_available: bool = False,
-    require_explicit: bool = True,
 ) -> List[Path]:
+    # No outputs is allowed: read-only analysis returns its result on stdout. In pvc mode only
+    # listed paths are ever published, so an empty list publishes nothing.
     raw_items = [str(item) for item in (output_paths or [])]
-    if not raw_items and require_explicit:
-        raise SandboxExecutionError(
-            "INLINE_OUTPUTS_REQUIRED: inline_code requires explicit output_paths; only declared "
-            "outputs are published."
-        )
     if len(raw_items) > INLINE_MAX_OUTPUT_FILES:
         raise SandboxExecutionError(
             f"INLINE_OUTPUT_LIMIT_EXCEEDED: at most {INLINE_MAX_OUTPUT_FILES} output paths are allowed."
@@ -876,15 +873,46 @@ def _normalize_inline_inputs(
         )
     normalized: List[str] = []
     for raw in raw_items:
+        # The agent's file tools show workspace files as "/name" (the workspace root). Accept
+        # that form, as declared scripts do (_safe_workspace_path); traversal is still refused.
         cleaned = _normalize_inline_workspace_path(
             raw,
             field="input_paths",
             workspace_available=workspace_available,
-        )
+        ).lstrip("/")
         if not _is_relative_safe(cleaned):
             raise SandboxExecutionError(f"Input path is outside the workspace: {raw}")
         normalized.append(cleaned)
     return normalized
+
+
+_MISSING_FILE_RE = re.compile(r"No such file or directory: '([^']+)'")
+
+
+def inline_missing_file_hint(error_text: str, staged_inputs: Iterable[str]) -> str:
+    """A precise next step when inline code opened a path that is not where inputs are staged.
+
+    Models copy the "/name" form the file tools show into their code. Inputs are staged in the
+    working directory, so "/name" does not exist there. The generic FileNotFoundError led to
+    repeated identical failures; naming the right path lets the next attempt succeed.
+    """
+    match = _MISSING_FILE_RE.search(error_text or "")
+    if not match:
+        return ""
+    missing = match.group(1)
+    staged = {Path(item).as_posix(): item for item in staged_inputs}
+    staged.update({Path(item).name: item for item in staged_inputs})
+    candidate = missing.lstrip("/")
+    for key in (candidate, Path(candidate).name):
+        if key in staged:
+            return (
+                f"INLINE_INPUT_PATH_HINT: '{missing}' is staged in the working directory. Open "
+                f"'{key}' (a relative path), not '{missing}'."
+            )
+    return (
+        f"INLINE_INPUT_PATH_HINT: '{missing}' was not staged. Add the workspace file to "
+        "input_paths and open it by its relative name in the working directory."
+    )
 
 
 def _resolve_inline_timeout(timeout_seconds: int | float | None) -> int:
@@ -1922,7 +1950,6 @@ def run_inline_python_in_kubernetes(
     normalized_outputs = _normalize_inline_outputs(
         output_paths,
         workspace_available=workspace_available,
-        require_explicit=not workspace_available,
     )
     effective_timeout = _resolve_inline_timeout(timeout_seconds)
     global_ceiling = inline_global_job_ceiling()
@@ -1973,16 +2000,22 @@ def run_inline_python_in_kubernetes(
         with _inline_job_slot(workspace_state.workspace_id, global_ceiling=global_ceiling):
             try:
                 batch_api.create_namespaced_job(namespace=sandbox_config.namespace, body=manifest)
-                stdout, stderr = _wait_for_job(
-                    batch_api,
-                    core_api,
-                    namespace=sandbox_config.namespace,
-                    job_name=job_name,
-                    timeout_seconds=effective_timeout,
-                    poll_interval_seconds=sandbox_config.poll_interval_seconds,
-                    max_stdout_bytes=INLINE_MAX_STDOUT_BYTES,
-                    max_stderr_bytes=INLINE_MAX_STDERR_BYTES,
-                )
+                try:
+                    stdout, stderr = _wait_for_job(
+                        batch_api,
+                        core_api,
+                        namespace=sandbox_config.namespace,
+                        job_name=job_name,
+                        timeout_seconds=effective_timeout,
+                        poll_interval_seconds=sandbox_config.poll_interval_seconds,
+                        max_stdout_bytes=INLINE_MAX_STDOUT_BYTES,
+                        max_stderr_bytes=INLINE_MAX_STDERR_BYTES,
+                    )
+                except SandboxExecutionError as exc:
+                    hint = inline_missing_file_hint(str(exc), normalized_inputs)
+                    if hint:
+                        raise SandboxExecutionError(f"{exc}\n{hint}") from exc
+                    raise
             finally:
                 try:
                     batch_api.delete_namespaced_job(

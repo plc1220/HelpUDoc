@@ -186,14 +186,15 @@ class RunSkillPythonScriptInput(BaseModel):
     )
     input_paths: Optional[List[str]] = Field(
         default=None,
-        description="Workspace file paths to stage into the sandbox.",
+        description="Workspace file paths to stage into the sandbox, as the file tools show them (for example '/Monthly Report.xlsx').",
     )
     output_paths: Optional[List[str]] = Field(
         default=None,
         description=(
             "Optional inline_code publication filter. Paths may be workspace-relative or below "
             "/workspace. When omitted in object-store mode, every validated workspace change is "
-            "published; legacy PVC staging still requires explicit paths."
+            "published; in legacy PVC staging only listed files are published. Leave empty for "
+            "read-only analysis that reports on stdout."
         ),
     )
     args: Optional[List[str]] = Field(
