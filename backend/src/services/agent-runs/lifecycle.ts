@@ -191,7 +191,9 @@ type PersistedRunMeta = Omit<RunMeta, 'pendingInterrupt' | 'interactionGateState
 };
 
 const STREAM_TTL_SECONDS = 60 * 60 * 24; // 24h
-const DEFAULT_RESUMED_RUN_IDLE_TIMEOUT_MS = 2 * 60 * 1000;
+// Ten minutes, not two: after an answered question a Pro step on a long chat can think for
+// minutes without a token, and the run was failed as stalled.
+const DEFAULT_RESUMED_RUN_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
 const RESUMED_RUN_IDLE_TIMEOUT_MS = (() => {
   const raw = Number(process.env.AGENT_RESUME_IDLE_TIMEOUT_MS || '');
   return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_RESUMED_RUN_IDLE_TIMEOUT_MS;
@@ -2572,12 +2574,35 @@ export const normalizeWorkflowActionEvent = (value: unknown): WorkflowActionEven
   };
 };
 
+// The first match wins. Each pattern matches the text the agent or this file produces.
+const PLAIN_RUN_ERRORS: Array<[RegExp, string]> = [
+  [/recursion limit/i,
+    'Lumo reached its work limit for this request before it could finish. Ask for a smaller part, or send "continue".'],
+  [/Error calling model .*\((Too Many Requests|Service Unavailable|Internal Server Error|Bad Gateway|Gateway Timeout)\)|RESOURCE_EXHAUSTED|\b(429|503) /i,
+    'Gemini, the AI model Lumo uses, is busy or unavailable right now. Please send your message again in a minute.'],
+  [/Failed to commit generated workspace files/i,
+    'Lumo could not save the files from this answer. Please send your message again.'],
+  [/Agent run stalled without a terminal event/i,
+    'Lumo stopped responding before it finished. Please send your message again.'],
+  [/Agent stalled after human clarification/i,
+    'Lumo did not continue after your answer. Please send your answer again as a new message.'],
+  [/Clarification response was not consumed/i,
+    'Lumo asked the same question again after your answer, so it stopped. Please reply with your answer in a new message.'],
+  [/Unable to reach the agent service|ECONNRESET|EPIPE|socket hang up|Agent stream (aborted|closed) before completion/i,
+    'Lumo lost its connection or was restarted during this request. Please send your message again.'],
+];
+
 /** What the user reads for an error whose own text only helps an engineer. The error stays in the run record. */
 export const plainRunError = (error?: string): string => {
   const text = (error || '').trim();
-  return /recursion limit/i.test(text)
-    ? 'Lumo reached its work limit for this request before it could finish. Ask for a smaller part, or send "continue".'
-    : text;
+  const plain = PLAIN_RUN_ERRORS.find(([pattern]) => pattern.test(text));
+  return plain ? plain[1] : text;
+};
+
+/** The saved reply when a run's answer was written but its end step (saving files, a deck check) failed. */
+export const textAfterCompletionFailure = (assistantText: string, error: string): string => {
+  const note = `The run did not complete: ${plainRunError(error)}`;
+  return assistantText.trim() ? `${assistantText.trimEnd()}\n\n---\n*${note}*` : note;
 };
 
 /** A run that produced something the user can see does not need a written reply. */
@@ -4234,8 +4259,10 @@ async function runAgentRunWorker(
     await updateConversationFromRun(
       effectiveStatus === 'queued' ? 'running' : effectiveStatus,
       {
+        // A finished answer is kept; only the failure is added. Replacing it lost the answer
+        // when the files could not be saved after the run.
         ...(completionFailureReplacesAssistantText && effectiveError
-          ? { assistantText: `The run did not complete: ${effectiveError}` }
+          ? { assistantText: textAfterCompletionFailure(assistantText, effectiveError) }
           : {}),
         error: effectiveError,
         ...(implicitInput.awaiting ? { implicitInput } : {}),
