@@ -97,6 +97,49 @@ def test_a_tool_that_raises_is_an_error_the_model_reads(sync):
     assert error["status"] == "error" and error["errorCode"] == "TOOL_FAILED" and "interrupted" in error["message"]
 
 
+def test_python_is_switched_off_after_two_failures_and_the_model_answers():
+    calls = [_call("run_skill_python_script", {"code": f"x{n}"}, n) for n in range(6)]
+    out, model, blocked = _run(*calls, AIMessage("ANSWER"))
+    assert out["messages"][-1].content == "ANSWER" and blocked
+    assert [name for name, _ in RAN] == ["python", "python"], "no sandbox run after Python is off"
+    notes = [str(m[1][-1].content) for m in model.log]
+    assert any("Python failed 2 times in a row" in n for n in notes)
+    assert not model.log[-1][0], "the final answer is asked for without tools"
+    assert model.log[0][0] and model.log[3][0], "tools stay until Python keeps failing"
+
+
+def test_a_model_that_heeds_the_note_carries_on_with_other_tools():
+    out, model, blocked = _run(
+        _call("run_skill_python_script", {"code": "a"}, 0), _call("run_skill_python_script", {"code": "b"}, 1),
+        _call("read_page", {"n": 3}, 2), AIMessage("ANSWER"),
+    )
+    assert out["messages"][-1].content == "ANSWER" and ("read", 3) in RAN and blocked
+
+
+def test_one_python_failure_then_success_does_not_switch_it_off():
+    @tool
+    def run_skill_python_script(code: str) -> str:  # noqa: F811 - a working sandbox
+        """Python."""
+        return PY_ERROR if code == "bad" else "SKILL_SANDBOX_INLINE_RUN_COMPLETED"
+
+    out, model, blocked = _run(
+        _call("run_skill_python_script", {"code": "bad"}, 0), _call("run_skill_python_script", {"code": "ok"}, 1),
+        _call("run_skill_python_script", {"code": "bad"}, 2), AIMessage("ANSWER"),
+        tools=(run_skill_python_script,),
+    )
+    assert not blocked and out["messages"][-1].content == "ANSWER"
+
+
+def test_blocking_lasts_for_one_run_only():
+    _, _, blocked = _run(*[_call("run_skill_python_script", {"code": "x"}, n) for n in range(3)], AIMessage("A"))
+
+    async def next_run():
+        bind_run_work()
+        return tool_blocked("run_skill_python_script")
+
+    assert blocked and not asyncio.run(next_run())
+
+
 def test_an_approval_still_pauses_the_run():
     RAN.clear()
     model = Scripted(replies=[_call("ask_user", {"question": "which file?"}), AIMessage("ANSWER")], log=[])

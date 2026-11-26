@@ -14,6 +14,7 @@ from ....configuration import Settings
 from ....sandbox_runner import (
     SandboxExecutionError,
     SandboxUnavailableError,
+    inline_executions_left,
     inline_sandbox_available,
     run_inline_python as run_inline_skill_python,
     run_skill_python_script as run_declared_skill_python_script,
@@ -413,6 +414,8 @@ def build_run_skill_python_script_tool(settings: Settings, workspace_state: Work
             f"Run ID: {result.run_id}",
             f"Job: {result.job_name}",
             f"Source SHA256: {result.source_sha256}",
+            # Lets the model plan its remaining runs instead of finding the limit by failing.
+            f"Inline runs left in this request: {inline_executions_left(workspace_state)}",
         ]
         if result.output_files:
             lines.append("Published workspace files:")

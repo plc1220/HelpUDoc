@@ -2572,9 +2572,6 @@ export const normalizeWorkflowActionEvent = (value: unknown): WorkflowActionEven
   };
 };
 
-export const skillSandboxFailureLimit = (content: string): number =>
-  (content.includes('Load a skill before running a skill script') ? 5 : 2);
-
 /** What the user reads for an error whose own text only helps an engineer. The error stays in the run record. */
 export const plainRunError = (error?: string): string => {
   const text = (error || '').trim();
@@ -3796,7 +3793,6 @@ async function runAgentRunWorker(
   let processingQueue: Promise<void> = Promise.resolve();
   let activeToolCalls = 0;
   let lastRealActivityAt = Date.now();
-  const skillSandboxFailureCounts = new Map<string, number>();
   let assistantText = '';
   let thinkingText = '';
   let conversationRunPolicy: ConversationRunPolicy | undefined;
@@ -4518,7 +4514,6 @@ async function runAgentRunWorker(
       }
     }
     if (parsed?.type === 'tool_start' || parsed?.type === 'tool_end' || parsed?.type === 'tool_error') {
-      let repeatedSkillSandboxFailure = '';
       if (parsed.type === 'tool_start') {
         activeToolCalls += 1;
         toolCallCount += 1;
@@ -4533,16 +4528,6 @@ async function runAgentRunWorker(
       if (parsed.type === 'tool_error') {
         activeToolCalls = Math.max(0, activeToolCalls - 1);
         toolErrorCount += 1;
-        if (parsed.name === 'run_skill_python_script') {
-          const signature = `${coerceText(parsed.name).trim()}\u0000${coerceText(parsed.content).trim()}`;
-          const failureCount = (skillSandboxFailureCounts.get(signature) || 0) + 1;
-          skillSandboxFailureCounts.set(signature, failureCount);
-          // A missing skill is recoverable: the tool tells Lumo what to use instead.
-          if (failureCount >= skillSandboxFailureLimit(coerceText(parsed.content))) {
-            repeatedSkillSandboxFailure =
-              'Agent stopped because the skill sandbox returned the same terminal error repeatedly. Retrying the same request cannot succeed.';
-          }
-        }
       }
       if (parsed.type === 'tool_end') {
         activeToolCalls = Math.max(0, activeToolCalls - 1);
@@ -4600,18 +4585,6 @@ async function runAgentRunWorker(
           eventAt,
           content: auditContent,
         });
-      }
-      if (repeatedSkillSandboxFailure) {
-        loopErrorMessage = repeatedSkillSandboxFailure;
-        await appendStreamEvent(
-          runId,
-          JSON.stringify(normalizeInterruptPayloadRecord(parsed)),
-        );
-        await appendStreamEvent(runId, JSON.stringify({ type: 'error', message: loopErrorMessage }));
-        if (upstream && !upstream.destroyed) {
-          upstream.destroy();
-        }
-        return 'stop';
       }
     }
     if (parsed?.type === 'tool_end' && parsed.name === 'workflow_action') {

@@ -46,7 +46,9 @@ INLINE_DEFAULT_TIMEOUT_SECONDS = 120
 INLINE_MAX_TIMEOUT_SECONDS = 300
 INLINE_MAX_STDOUT_BYTES = 64 * 1024
 INLINE_MAX_STDERR_BYTES = 32 * 1024
-INLINE_MAX_EXECUTIONS_PER_AGENT_RUN = 5
+# Ten, not five: a multi-step sheet task used all five and the run then failed. Each run is
+# one short Job, and INLINE_MAX_ACTIVE_JOBS_PER_WORKSPACE and the global ceiling bound load.
+INLINE_MAX_EXECUTIONS_PER_AGENT_RUN = 10
 INLINE_MAX_ACTIVE_JOBS_PER_WORKSPACE = 1
 INLINE_DEFAULT_GLOBAL_JOB_CEILING = 4
 INLINE_STALE_RUN_DIR_AGE_SECONDS = 3600
@@ -790,6 +792,11 @@ def _inline_job_slot(workspace_id: str, *, global_ceiling: int) -> Iterator[None
                 _INLINE_ACTIVE_JOBS[key] = remaining
             else:
                 _INLINE_ACTIVE_JOBS.pop(key, None)
+
+
+def inline_executions_left(workspace_state: WorkspaceState) -> int:
+    used = int(workspace_state.context.get(INLINE_EXECUTIONS_CONTEXT_KEY) or 0)
+    return max(0, INLINE_MAX_EXECUTIONS_PER_AGENT_RUN - used)
 
 
 def _reserve_inline_execution(workspace_state: WorkspaceState) -> None:

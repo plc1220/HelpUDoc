@@ -1621,5 +1621,5 @@ def test_sandbox_pods_get_a_private_tmp_and_no_service_links(inline: bool) -> No
     assert pod_spec["enableServiceLinks"] is False
 
 
-def test_inline_limit_per_agent_run_is_five() -> None:
-    assert INLINE_MAX_EXECUTIONS_PER_AGENT_RUN == 5
+def test_inline_limit_per_agent_run_is_ten() -> None:
+    assert INLINE_MAX_EXECUTIONS_PER_AGENT_RUN == 10

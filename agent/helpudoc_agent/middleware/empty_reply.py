@@ -15,7 +15,7 @@ from langgraph.config import get_config
 from langgraph.runtime import Runtime
 
 from helpudoc_agent.interaction_contract import next_pending_gate
-from helpudoc_agent.run_work import mark_stopped, remaining_steps
+from helpudoc_agent.run_work import block_tool, mark_stopped, remaining_steps
 from helpudoc_agent.written_tool_call import WrittenToolCallError, is_written_tool_call
 
 logger = logging.getLogger(__name__)
@@ -49,6 +49,52 @@ _STOP_TEXT = (
     "[Lumo system note] Your last {n} searches found nothing, so searching is over for this request. Answer "
     "the user's latest message now from what you have read. Say clearly what was not found. Do not invent it."
 )
+
+
+# Python runs that failed in a row. The backend used to end the run on the second identical
+# error, so the user lost the answer; now Python is switched off and the model answers.
+PYTHON_TOOL = "run_skill_python_script"
+PYTHON_FAILURES_OFF = 2
+PYTHON_FAILURES_STOP = 4
+_PYTHON_OFF_TEXT = (
+    "[Lumo system note] Python failed {n} times in a row ({code}), so it is off for the rest of this "
+    "request. Do not call run_skill_python_script again. Use the document tools or what you have read, "
+    "and tell the user what Python was needed for if it matters."
+)
+_PYTHON_STOP_TEXT = (
+    "[Lumo system note] Python is off for this request. Answer the user's latest message now from what "
+    "you have. Say what could not be done without it. Do not invent anything."
+)
+
+
+def _tool_error_code(message: ToolMessage) -> str:
+    content = message.content if isinstance(message.content, str) else ""
+    if not content.lstrip().startswith("{"):
+        return ""
+    try:
+        result = json.loads(content)
+    except ValueError:
+        return ""
+    if not isinstance(result, dict) or result.get("status") != "error":
+        return ""
+    return str(result.get("errorCode") or "TOOL_FAILED")
+
+
+def python_failures_in_a_row(messages: Any) -> tuple[int, str]:
+    """Failed Python runs since the last other tool result or user message, and the latest error code."""
+    count, code = 0, ""
+    for message in reversed(messages or []):
+        if isinstance(message, ToolMessage):
+            if message.name in _PLANNING_TOOLS:
+                continue
+            failed = message.name == PYTHON_TOOL and _tool_error_code(message)
+            if not failed:
+                break
+            code = code or failed
+            count += 1
+        elif isinstance(message, HumanMessage) and not is_nudge(message):
+            break
+    return count, code
 
 
 # Graph steps left before the run would fail. One model call with its tools takes about eight.
@@ -234,12 +280,19 @@ class EmptyReplyMiddleware(AgentMiddleware):
         try:
             steps = _steps_left()
             searches = empty_searches_in_a_row(request.messages)
+            python_failures, python_code = python_failures_in_a_row(request.messages)
+            if python_failures >= PYTHON_FAILURES_OFF:
+                block_tool(PYTHON_TOOL)
             if steps is not None and steps <= STEPS_LEFT_STOP:
                 text, final = _STEPS_STOP_TEXT, True
             elif searches >= EMPTY_SEARCHES_STOP:
                 text, final = _STOP_TEXT.format(n=searches), True
+            elif python_failures >= PYTHON_FAILURES_STOP:
+                text, final = _PYTHON_STOP_TEXT, True
             elif searches >= EMPTY_SEARCHES_WARN:
                 text, final = _WARN_TEXT.format(n=searches), False
+            elif python_failures >= PYTHON_FAILURES_OFF:
+                text, final = _PYTHON_OFF_TEXT.format(n=python_failures, code=python_code), False
             elif steps is not None and steps <= STEPS_LEFT_WARN:
                 text, final = _STEPS_WARN_TEXT, False
             else:
@@ -247,7 +300,10 @@ class EmptyReplyMiddleware(AgentMiddleware):
             context = getattr(request.runtime, "context", None)
             if next_pending_gate(context if isinstance(context, dict) else None) is not None:
                 return request, False
-            logger.warning("Work limit note (empty searches=%s, steps left=%s, final=%s)", searches, steps, final)
+            logger.warning(
+                "Work limit note (empty searches=%s, python failures=%s, steps left=%s, final=%s)",
+                searches, python_failures, steps, final,
+            )
             messages = [*request.messages, HumanMessage(text)]
             if text in (_STEPS_WARN_TEXT, _STEPS_STOP_TEXT):
                 # Also after the warning: a model that heeds it leaves work undone.
