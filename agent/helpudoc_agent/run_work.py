@@ -41,3 +41,15 @@ def mark_stopped() -> None:
 def stopped_at_the_limit() -> bool:
     work = _RUN_WORK.get()
     return bool(work and work["stopped"])
+
+
+def block_tool(name: str) -> None:
+    """Stop a tool for the rest of this run, for example Python after it keeps failing."""
+    work = _RUN_WORK.get()
+    if work is not None:
+        work.setdefault("blocked", set()).add(name)
+
+
+def tool_blocked(name: str) -> bool:
+    work = _RUN_WORK.get()
+    return bool(work and name in work.get("blocked", ()))
