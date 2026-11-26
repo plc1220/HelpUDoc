@@ -15,6 +15,7 @@ from langgraph.checkpoint.memory import MemorySaver
 from langgraph.types import interrupt
 
 import helpudoc_agent.middleware.empty_reply as empty_reply
+from helpudoc_agent.memory_store import UserScopedStoreBackend
 from helpudoc_agent.middleware.tool_failures import ToolFailureMiddleware
 from helpudoc_agent.run_work import bind_run_work, tool_blocked
 
@@ -147,3 +148,23 @@ def test_an_approval_still_pauses_the_run():
                          middleware=[empty_reply.EmptyReplyMiddleware(), ToolFailureMiddleware()])
     out = agent.invoke({"messages": [HumanMessage("q")]}, {"configurable": {"thread_id": "i"}})
     assert out.get("__interrupt__"), "an interrupt must pass through the guard"
+
+
+class _Runtime:
+    def __init__(self, context):
+        self.context = context
+
+
+def test_memory_listing_without_a_user_shows_nothing_but_reads_still_fail():
+    from langgraph.store.memory import InMemoryStore
+
+    store = InMemoryStore()
+    known = UserScopedStoreBackend(_Runtime({"user_id": "u1"}), store=store)
+    nobody = UserScopedStoreBackend(_Runtime({}), store=store)
+    known.write("/notes.md", "secret of u1")
+    assert nobody.glob("*").matches == [] and nobody.ls("/").entries == [] and nobody.grep("secret").matches == []
+    with pytest.raises(ValueError):
+        nobody.read("/notes.md")
+    with pytest.raises(ValueError):
+        nobody.write("/x.md", "x")
+    assert any("notes.md" in str(m) for m in known.glob("*").matches or [])
