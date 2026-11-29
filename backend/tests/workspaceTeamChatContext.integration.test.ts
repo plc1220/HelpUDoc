@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 
 import { DatabaseService } from '../src/services/databaseService';
 import { ConversationService } from '../src/services/conversationService';
-import { buildConversationArchive } from '../src/services/conversationCompaction';
+import { buildConversationArchive } from '../src/services/conversationArchive';
 import { WorkspaceService } from '../src/services/workspaceService';
 import { WorkspaceCollaborationService } from '../src/services/workspaceCollaborationService';
 import { WorkspaceTeamChatAgentService } from '../src/services/workspaceTeamChatAgentService';
