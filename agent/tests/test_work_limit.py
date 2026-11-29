@@ -141,3 +141,33 @@ def test_a_run_that_heeds_the_warning_is_also_marked():
         return result["messages"][-1].content, stopped_at_the_limit()
 
     assert asyncio.run(go()) == ("PART", True)
+
+
+def test_plain_retry_uses_only_text_blocks_from_tool_results():
+    from types import SimpleNamespace
+
+    from langchain_core.messages import ToolMessage
+
+    request = SimpleNamespace(
+        messages=[
+            HumanMessage("Finish using the results."),
+            ToolMessage(
+                [
+                    {"type": "text", "text": "Usable finding"},
+                    {"type": "image", "url": "https://example.invalid/non-text-placeholder"},
+                ],
+                name="read_page",
+                tool_call_id="tool-1",
+            ),
+            HumanMessage("The work limit was reached."),
+        ],
+        override=lambda **changes: changes,
+    )
+
+    retry = empty_reply._as_plain_text(request)
+    assert retry["tools"] == []
+    assert retry["messages"][-1].content == (
+        "The user's request was:\n<request>\nFinish using the results.\n</request>\n\n"
+        "Findings so far:\n<findings>\nread_page: Usable finding\n</findings>\n\n"
+        "The work limit was reached."
+    )

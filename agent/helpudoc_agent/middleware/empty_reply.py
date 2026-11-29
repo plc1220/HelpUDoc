@@ -202,7 +202,10 @@ def _as_plain_text(request: Any) -> Any:
     notes: list[str] = []
     for message in messages[start + 1 : -1]:
         if isinstance(message, ToolMessage) and message.name not in _PLANNING_TOOLS:
-            notes.append(f"{message.name or 'tool'}: {str(message.content)[:_PLAIN_RESULT_CHARS]}")
+            # Project content blocks to text before building the retry prompt.
+            # Stringifying the whole list would copy non-text attachment fields.
+            finding = _text_of(message) or "[No textual tool result]"
+            notes.append(f"{message.name or 'tool'}: {finding[:_PLAIN_RESULT_CHARS]}")
     found = "\n".join(notes)
     if len(found) > _PLAIN_TOTAL_CHARS:
         found = found[:_PLAIN_TOTAL_CHARS] + "\n[More findings were left out]"
