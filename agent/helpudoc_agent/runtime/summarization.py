@@ -31,6 +31,8 @@ from helpudoc_agent.middleware.empty_reply import NUDGE_SOURCE
 
 logger = logging.getLogger(__name__)
 
+from helpudoc_agent.message_provenance import is_summary_message
+
 # Keep the newest messages up to this many estimated tokens. The rest is summarized.
 # Large enough for several recent turns, small enough that the result sits well under
 # the trigger, so one turn does not summarize twice.
@@ -88,12 +90,14 @@ Respond only with the sections above."""
 def _is_user_turn(message: AnyMessage) -> bool:
     # A previous summary and Lumo's own notes are also HumanMessages; the user wrote neither.
     return isinstance(message, HumanMessage) and (
-        message.additional_kwargs.get("lc_source") not in {"summarization", NUDGE_SOURCE}
+        not is_summary_message(message)
+        and message.additional_kwargs.get("lc_source") != NUDGE_SOURCE
+        and message.additional_kwargs.get("helpudoc_internal_retry") is not True
     )
 
 
 def _is_summary(message: AnyMessage) -> bool:
-    return isinstance(message, HumanMessage) and message.additional_kwargs.get("lc_source") == "summarization"
+    return is_summary_message(message)
 
 
 # Estimates by content fingerprint. The cache never holds the files themselves.

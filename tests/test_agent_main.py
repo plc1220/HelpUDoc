@@ -2026,3 +2026,25 @@ def test_a_real_agent_that_cannot_recover_fails_in_plain_words(client_with_stubs
     errors = [m["message"] for m in messages if m["type"] == "error"]
     assert tokens == "" and len(errors) == 1 and errors[0].startswith("Lumo could not finish this request")
     assert "default_api" not in json.dumps(messages)
+
+
+def test_summary_state_messages_do_not_enter_interrupt_text_fallback(client_with_stubs, monkeypatch):
+    from helpudoc_agent.api.routes import chat as chat_route
+    from langchain_core.messages import HumanMessage
+
+    client, registry, _ = client_with_stubs
+    scanned = []
+    original = chat_route.extract_interrupt_payload_from_tool_text
+
+    def record_scanned_text(text):
+        scanned.append(text)
+        return original(text)
+
+    monkeypatch.setattr(chat_route, "extract_interrupt_payload_from_tool_text", record_scanned_text)
+    summary = HumanMessage("Archived context marker", additional_kwargs={"lc_source": "summarization"})
+    state = {"messages": [summary]}
+    event = {"method": "values", "params": {"data": state}}
+    _, messages = _stream_tokens(client, registry, "workspace-summary-state", ReplayStreamingAgent([event]))
+
+    assert messages[-1]["type"] == "done"
+    assert not any("Archived context marker" in text for text in scanned)
