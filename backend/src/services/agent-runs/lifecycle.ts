@@ -4372,8 +4372,9 @@ async function runAgentRunWorker(
     const rawParsed = parseLine(incomingLine);
     // The full code of a code-running tool goes to the audit bucket only. It is removed
     // here, before the event reaches the stream, the browser, message metadata or telemetry.
+    const hadAuditInput = rawParsed !== null && 'auditInput' in rawParsed;
     const auditInput = takeAuditInput(rawParsed);
-    const line = auditInput === undefined ? incomingLine : JSON.stringify(rawParsed);
+    const line = hadAuditInput ? JSON.stringify(rawParsed) : incomingLine;
     const parsed = rawParsed
       ? safeTelemetryForPersistence(rawParsed) as Record<string, unknown>
       : null;
@@ -4523,6 +4524,9 @@ async function runAgentRunWorker(
         }
       }
       eventIndex += 1;
+      const eventType = parsed.type === 'tool_start' ? 'start' : parsed.type === 'tool_end' ? 'end' : 'error';
+      const content = typeof parsed.content === 'string' ? parsed.content : undefined;
+      const eventAt = new Date().toISOString();
       if (runTelemetryService && typeof parsed.name === 'string' && parsed.name.trim()) {
         try {
           await runTelemetryService.appendToolEvent({
@@ -4533,33 +4537,25 @@ async function runAgentRunWorker(
             turnId: params.turnId,
             eventIndex,
             toolName: parsed.name.trim(),
-            eventType:
-              parsed.type === 'tool_start'
-                ? 'start'
-                : parsed.type === 'tool_end'
-                  ? 'end'
-                  : 'error',
-            summary: typeof parsed.content === 'string' ? capToolEventText(parsed.content) : undefined,
+            eventType,
+            // Keep the redacted full result in Postgres until the archive confirms it.
+            // Tool inputs retain their existing previews; raw code is audit-bucket only.
+            summary: eventType === 'start' && content !== undefined ? capToolEventText(content) : content,
             outputFiles: parsed.outputFiles,
-            payload: capToolEventPayload(parsed),
-            eventAt: new Date().toISOString(),
+            payload: eventType === 'start' ? capToolEventPayload(parsed) : parsed,
+            eventAt,
           });
-        } catch (telemetryError) {
-          console.error('Failed to append agent run tool event', {
-            runId,
-            eventIndex,
-            error: safeErrorForLog(telemetryError),
-          });
+        } catch {
+          // Database errors can embed the SQL bindings, including the result itself.
+          console.error('Failed to append agent run tool event', { runId, eventIndex });
         }
       }
-      // Full output (and, for code-running tools, full input) for audit, uncapped.
-      // Queued in the background; the run does not wait.
-      const auditContent = parsed.type === 'tool_start'
-        ? auditInput
-        : typeof parsed.content === 'string' ? parsed.content : undefined;
+      // The optional archive upload runs in the background. A rejected enqueue,
+      // failed upload, or failed index update leaves the Postgres fallback intact.
+      const auditContent = eventType === 'start' ? auditInput : content;
       if (typeof parsed.name === 'string' && parsed.name.trim() && auditContent) {
         getToolOutputAuditQueue(async (record, stored) => {
-          await runTelemetryService?.recordToolOutputAudit(record.runId, record.eventIndex, stored);
+          await runTelemetryService?.recordToolOutputAudit(record, stored);
         })?.enqueue({
           runId,
           eventIndex,
@@ -4568,8 +4564,8 @@ async function runAgentRunWorker(
           conversationId: params.conversationId,
           turnId: params.turnId,
           toolName: parsed.name.trim(),
-          eventType: parsed.type === 'tool_start' ? 'start' : parsed.type === 'tool_end' ? 'end' : 'error',
-          eventAt: new Date().toISOString(),
+          eventType,
+          eventAt,
           content: auditContent,
         });
       }
