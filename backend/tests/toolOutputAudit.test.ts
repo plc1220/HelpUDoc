@@ -153,28 +153,32 @@ test('a transient failure is retried', async () => {
   assert.equal(logs.length, 0);
 });
 
-test('an object that already exists counts as stored (retry after a lost response)', async () => {
+test('an existing object does not authorize trimming the fallback without a verified write', async () => {
   const writer = new MemoryWriter();
   const indexed: ToolOutputAuditStored[] = [];
-  const queue = new ToolOutputAuditQueue(writer, async (_r, s) => { indexed.push(s); });
-  writer.objects.set(toolOutputAuditKey(record(1, '')), { body: Buffer.from('output'), metadata: {} });
+  const { logs, logger } = quiet();
+  const queue = new ToolOutputAuditQueue(writer, async (_r, s) => { indexed.push(s); }, { logger });
+  writer.objects.set(toolOutputAuditKey(record(1, '')), { body: Buffer.from('different bytes'), metadata: {} });
 
   queue.enqueue(record(1, 'output'));
   await queue.idle();
 
-  assert.equal(indexed.length, 1);
+  assert.equal(indexed.length, 0);
+  assert.equal(logs[0].detail.reason, 'existing object not verified');
 });
 
 test('a write that keeps failing is logged as an audit gap and does not throw', async () => {
   const writer = new MemoryWriter();
   writer.failTimes = 10;
   const { logs, logger } = quiet();
-  const queue = new ToolOutputAuditQueue(writer, async () => {}, { attempts: 3, retryDelayMs: 1, logger });
+  let indexWrites = 0;
+  const queue = new ToolOutputAuditQueue(writer, async () => { indexWrites += 1; }, { attempts: 3, retryDelayMs: 1, logger });
 
   queue.enqueue(record(4, 'output'));
   await queue.idle();
 
   assert.equal(writer.objects.size, 0);
+  assert.equal(indexWrites, 0);
   assert.equal(logs[0].message, 'Tool output audit gap');
   assert.equal(logs[0].detail.reason, 'upload failed');
 });

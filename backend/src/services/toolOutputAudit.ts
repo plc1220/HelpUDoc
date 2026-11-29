@@ -5,9 +5,9 @@ import { safeErrorForLog } from '../lib/safeError';
 /**
  * Full tool outputs for audit, kept out of the chat.
  *
- * Message metadata and telemetry now keep only a 2,000-character preview of each tool
- * output (lib/toolEventSummary.ts). The audit policy still needs the complete output, so
- * each tool_end / tool_error is written to its own object in TOOL_OUTPUT_AUDIT_BUCKET.
+ * Message metadata keeps a 2,000-character preview of each tool output. Telemetry
+ * also holds the full redacted result as a fallback until an optional write to
+ * TOOL_OUTPUT_AUDIT_BUCKET succeeds and its pointer replaces that fallback.
  * Code-running tools also write their full input (the code itself) on tool_start, as
  * <index>-<tool>.input.txt next to the output, so an auditor can see exactly what ran.
  * Nothing in the chat reads these objects; only auditors do.
@@ -16,7 +16,8 @@ import { safeErrorForLog } from '../lib/safeError';
  * concurrency and pending bytes, so a burst of large reads cannot fill the backend heap.
  * A write that still fails after retries is logged as an audit gap.
  *
- * Disabled when TOOL_OUTPUT_AUDIT_BUCKET is unset: behaviour is then as before.
+ * When TOOL_OUTPUT_AUDIT_BUCKET is unset, the database remains the durable store
+ * for full redacted outputs. The database never stores raw code inputs.
  */
 
 export type ToolOutputAuditRecord = {
@@ -140,10 +141,10 @@ export class ToolOutputAuditQueue {
         await this.recordStored(record, { key, sha256, bytes: body.length });
         return;
       } catch (error) {
-        // The writer may only create objects. A retry after a lost response finds the
-        // object already there: it is stored.
+        // A create-only identity cannot confirm the existing bytes. Keep the database
+        // fallback instead of assuming a conflict proves this exact result is archived.
         if ((error as { code?: string })?.code === 'CONFLICT') {
-          await this.recordStored(record, { key, sha256, bytes: body.length });
+          this.gap(record, body.length, 'existing object not verified');
           return;
         }
         if (attempt === attempts) {
@@ -158,13 +159,12 @@ export class ToolOutputAuditQueue {
   private async recordStored(record: ToolOutputAuditRecord, stored: ToolOutputAuditStored): Promise<void> {
     try {
       await this.onStored(record, stored);
-    } catch (error) {
-      // The object is stored; only the index row is missing. Its key is derivable.
+    } catch {
+      // The object is stored; the full database fallback was not compacted.
       (this.options.logger ?? console).warn('Tool output audit stored, but its telemetry row was not updated', {
         runId: record.runId,
         eventIndex: record.eventIndex,
         key: stored.key,
-        error: safeErrorForLog(error),
       });
     }
   }
