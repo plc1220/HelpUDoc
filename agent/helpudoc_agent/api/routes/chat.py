@@ -43,6 +43,7 @@ from helpudoc_agent.langfuse_callbacks import (
     langfuse_langchain_callbacks,
     patch_current_trace_skill,
 )
+from helpudoc_agent.message_provenance import is_summary_message
 from helpudoc_agent.memory_store import MemoryStoreManager
 from helpudoc_agent.mcp_manager import describe_mcp_servers
 from helpudoc_agent.plan_gates import (
@@ -1357,6 +1358,8 @@ def register_chat_routes(
         messages = _extract_messages(chunk)
         if messages:
             for msg in reversed(messages):
+                if is_summary_message(msg):
+                    continue
                 text = _message_to_text(msg)
                 payload = extract_interrupt_payload_from_tool_text(text)
                 if payload:
@@ -1627,6 +1630,8 @@ def register_chat_routes(
                 messages = _extract_messages(candidate)
                 if include_message_fallback and messages:
                     for msg in reversed(messages):
+                        if is_summary_message(msg):
+                            continue
                         payload = extract_interrupt_payload_from_tool_text(_message_to_text(msg))
                         if payload:
                             return payload
@@ -2619,6 +2624,9 @@ def register_chat_routes(
                     if inspect.isawaitable(event_stream):
                         event_stream = await event_stream
                     async for event in event_stream:
+                        if _is_summarization_event(event):
+                            await _emit_v3_event(event, handler, suppress_interrupt_tool_start=is_resume_stream)
+                            continue
                         data = _event_data(event)
                         method = _event_method(event)
                         if method in {"on_chain_end", "values", "updates"} and data is not None:

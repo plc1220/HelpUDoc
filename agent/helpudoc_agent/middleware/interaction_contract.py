@@ -5,9 +5,10 @@ import logging
 from typing import Any, Awaitable, Callable
 
 from langchain.agents.middleware.types import AgentMiddleware, AgentState, ModelRequest, ModelResponse, hook_config
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, SystemMessage
 from langgraph.runtime import Runtime
 
+from helpudoc_agent.message_provenance import interaction_retry_message
 from helpudoc_agent.interaction_contract import (
     active_skill_id,
     is_frontend_slides_skill,
@@ -94,7 +95,7 @@ class InteractionContractMiddleware(AgentMiddleware):
 
         retry_messages = list(request.messages or [])
         retry_messages.append(_failed_contract_message(reason))
-        retry_messages.append(HumanMessage(content=gate_instruction(gate, correction=reason)))
+        retry_messages.append(interaction_retry_message(gate_instruction(gate, correction=reason)))
         retry_response = handler(request.override(messages=retry_messages))
         valid, retry_reason = response_has_valid_interaction_call(retry_response, gate)
         if valid:
@@ -137,7 +138,7 @@ class InteractionContractMiddleware(AgentMiddleware):
 
         retry_messages = list(request.messages or [])
         retry_messages.append(_failed_contract_message(reason))
-        retry_messages.append(HumanMessage(content=gate_instruction(gate, correction=reason)))
+        retry_messages.append(interaction_retry_message(gate_instruction(gate, correction=reason)))
         retry_response = await handler(request.override(messages=retry_messages))
         valid, retry_reason = response_has_valid_interaction_call(retry_response, gate)
         if valid:

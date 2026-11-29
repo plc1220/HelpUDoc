@@ -258,3 +258,19 @@ def test_the_page_count_cache_does_not_hold_files():
     _middleware(RecordingChatModel()).token_counter([_attached_turn(data)])
     assert summarization._PDF_TOKENS
     assert all(len(key) == 32 for key in summarization._PDF_TOKENS)
+
+
+def test_interaction_retry_does_not_replace_the_latest_user_turn():
+    from helpudoc_agent.message_provenance import interaction_retry_message
+
+    question = HumanMessage("Show the result using template 2a")
+    retry = interaction_retry_message("Retry the interaction")
+    messages = _history(turns=6, tokens_per_message=3000) + [
+        question,
+        AIMessage(_text(SUMMARY_KEEP_TOKENS + 10000)),
+        retry,
+    ]
+
+    kept = _run(_middleware(RecordingChatModel()), messages)["messages"][2:]
+    assert kept[0] is question
+    assert kept[-1] is retry
