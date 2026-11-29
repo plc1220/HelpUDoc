@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { buildConversationArchive } from '../src/services/conversationCompaction';
+import { buildConversationArchive } from '../src/services/conversationArchive';
 
 const longHistory = (turns: number) => Array.from({ length: turns }, (_, n) => ([
   { role: 'user', content: `QUESTION-${n} ${'w '.repeat(100)}` },

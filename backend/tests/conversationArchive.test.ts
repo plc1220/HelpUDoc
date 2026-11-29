@@ -7,7 +7,7 @@ import {
   buildConversationArchive,
   estimateTokens,
   type ConversationArchiveSourceRow,
-} from '../src/services/conversationCompaction';
+} from '../src/services/conversationArchive';
 import { runAgentSchema } from '../src/api/agent/runs';
 
 /** Alternating user/agent rows, each about `tokens` tokens, oldest first. */

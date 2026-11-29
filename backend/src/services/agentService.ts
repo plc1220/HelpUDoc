@@ -71,7 +71,7 @@ export type AgentInterruptActionResponse = {
 type RunAgentOptions = {
   forceReset?: boolean;
   /** Earlier messages of the user's own conversation, for search within this run only. */
-  conversationArchive?: import('./conversationCompaction').ConversationArchive;
+  conversationArchive?: import('./conversationArchive').ConversationArchive;
   signal?: AbortSignal;
   authToken?: string;
   messageContent?: AgentMessageContentBlock[];

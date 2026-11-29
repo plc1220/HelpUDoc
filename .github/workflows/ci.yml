@@ -68,6 +68,18 @@ jobs:
       (github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main'))
       || needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: helpudoc_archive_test
+          POSTGRES_USER: archive_test
+          POSTGRES_PASSWORD: synthetic-test-only
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U archive_test -d helpudoc_archive_test"
+          --health-interval 5s --health-timeout 5s --health-retries 12
     defaults:
       run:
         working-directory: backend
@@ -82,6 +94,17 @@ jobs:
       - run: npm run typecheck
       - run: npm run validate:env
       - run: npm test
+      - name: Two-member Team Chat archive privacy
+        env:
+          RUN_TEAM_CHAT_ARCHIVE_TEST: '1'
+          DATABASE_URL: postgres://archive_test:synthetic-test-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/helpudoc_archive_test
+          DATABASE_SSL: 'false'
+          NODE_ENV: test
+          AGENT_JWT_SECRET: archive-test-signing-key-not-for-production
+        run: >-
+          node -r ts-node/register/transpile-only -r tsconfig-paths/register
+          --test --test-name-pattern='conversation archive keeps private history'
+          tests/workspaceTeamChatContext.integration.test.ts
 
   calendar-review-tests:
     name: Calendar review follow-up acceptance

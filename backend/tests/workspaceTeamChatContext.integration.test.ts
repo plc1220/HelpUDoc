@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 
 import { DatabaseService } from '../src/services/databaseService';
+import { ConversationService } from '../src/services/conversationService';
+import { buildConversationArchive } from '../src/services/conversationCompaction';
+import { WorkspaceService } from '../src/services/workspaceService';
 import { WorkspaceCollaborationService } from '../src/services/workspaceCollaborationService';
 import { WorkspaceTeamChatAgentService } from '../src/services/workspaceTeamChatAgentService';
 import { WorkspaceTeamThreadStore } from '../src/services/workspaceTeamThreadStore';
@@ -248,4 +251,84 @@ test('F6/F3: listThreadChanges cursor preserves sub-millisecond precision across
     for (const id of ids) assert.ok(seen.has(id), `version ${id} must appear across paginated Changes`);
     assert.equal(seen.size, ids.length, 'no duplicates or missing rows under identical-millisecond timestamps');
   } finally { await db.destroy(); }
+});
+
+// Run this narrow acceptance check against the dedicated, disposable Postgres DB
+// in Backend CI. Ordinary unit runs must never initialize a default database.
+test('conversation archive keeps private history out of two-member Team Chat', {
+  skip: process.env.RUN_TEAM_CHAT_ARCHIVE_TEST !== '1',
+}, async () => {
+  assert.ok(process.env.DATABASE_URL, 'an explicit test database is required');
+  const url = new URL(process.env.DATABASE_URL);
+  assert.equal(url.pathname, '/helpudoc_archive_test');
+  assert.ok(['127.0.0.1', 'localhost'].includes(url.hostname), 'use a disposable loopback test database');
+
+  const database = new DatabaseService();
+  const db = database.getDb();
+  const bob = randomUUID();
+  let seeded: Awaited<ReturnType<typeof seed>> | undefined;
+  try {
+    await database.initialize();
+    seeded = await seed(db);
+    const { workspaceId, userId: alice } = seeded;
+    await db('users').insert({ id: bob, externalId: bob, displayName: 'Second Team Chat member' });
+    await db('workspace_members').insert({ workspaceId, userId: bob, role: 'editor', canEdit: true });
+    const workspace = new WorkspaceService(database);
+    const service = new ConversationService(database, workspace);
+    const collaboration = makeService(db, alice);
+    // Run real shared-workspace membership checks rather than the single-user
+    // fixture shortcut. No external agent, model, or network calls are needed.
+    delete collaboration.ensureSharedWorkspaceAccess;
+    collaboration.workspaceService = workspace;
+
+    const writePrivate = async (creator: string, marker: string) => {
+      const id = randomUUID();
+      await db('conversations').insert({ id, workspaceId, persona: 'fast', createdBy: creator });
+      await db('conversation_messages').insert(Array.from({ length: 30 }, (_, i) => ({
+        conversationId: id,
+        sender: i % 2 === 0 ? 'user' : 'agent',
+        authorId: creator,
+        text: (i === 0 ? marker + ' ' : '') + 'fixture '.repeat(1500),
+        createdAt: new Date(Date.UTC(2026, 0, 1, 0, i)),
+      })));
+      return id;
+    };
+    const aliceMarker = 'ALICE_PRIVATE_ARCHIVE_FIXTURE';
+    const bobMarker = 'BOB_PRIVATE_ARCHIVE_FIXTURE';
+    const alicePrivate = await writePrivate(alice, aliceMarker);
+    const bobPrivate = await writePrivate(bob, bobMarker);
+    const aliceRows = await service.listConversationArchiveSource(alice, alicePrivate);
+    const bobRows = await service.listConversationArchiveSource(bob, bobPrivate);
+    assert.ok(aliceRows && bobRows);
+    assert.ok(buildConversationArchive(alicePrivate, aliceRows)?.messages.some(m => m.content.startsWith(aliceMarker)));
+    assert.ok(buildConversationArchive(bobPrivate, bobRows)?.messages.some(m => m.content.startsWith(bobMarker)));
+    assert.equal(await service.listConversationArchiveSource(bob, alicePrivate), null);
+    assert.equal(await service.listConversationArchiveSource(alice, bobPrivate), null);
+
+    const shared = await collaboration.createThread(workspaceId, alice, { body: 'SHARED_THREAD_FIXTURE' });
+    const sibling = await collaboration.createThread(workspaceId, alice, { body: 'SIBLING_THREAD_FIXTURE' });
+    assert.notEqual(shared.thread.id, sibling.thread.id);
+    const request = await collaboration.postThreadMessage(workspaceId, shared.thread.id, bob, { body: '@lumo summarize this thread' });
+    const context = await collaboration.buildThreadContext(workspaceId, bob, request.id, { charBudget: 8000 });
+    const agent = makeAgent();
+    agent.workspaceService = workspace;
+    const prepared = await agent.prepare(workspaceId, bob, context.source, context.history, { manifest: context.manifest, quote: context.quote });
+    assert.equal(prepared.sharedTeamChannel, true);
+    assert.equal('conversationArchive' in prepared, false);
+    assert.equal(verifyAgentContextToken(prepared.authToken)?.threadHistoryScope?.threadId, shared.thread.id);
+    const input = JSON.stringify({ prompt: prepared.prompt, history: prepared.history });
+    assert.ok(input.includes('SHARED_THREAD_FIXTURE'));
+    for (const marker of [aliceMarker, bobMarker, 'SIBLING_THREAD_FIXTURE']) {
+      assert.ok(!input.includes(marker), 'only current Team Chat thread content may be included');
+    }
+  } finally {
+    try {
+      if (seeded) {
+        await db('workspaces').where({ id: seeded.workspaceId }).delete();
+        await db('users').whereIn('id', [seeded.userId, bob]).delete();
+      }
+    } finally {
+      await db.destroy();
+    }
+  }
 });
