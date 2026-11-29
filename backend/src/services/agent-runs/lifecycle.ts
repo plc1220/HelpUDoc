@@ -1,4 +1,6 @@
 import type { NotificationService } from '../notificationService';
+import { getToolOutputAuditQueue, takeAuditInput } from '../toolOutputAudit';
+import { capToolEventPayload, capToolEventText } from '../../lib/toolEventSummary';
 import { createHash, randomUUID } from 'crypto';
 import { isFrontendSlidesEditExistingRun, slideEditArtifactCandidates } from './slideEditIntent';
 import type { IncomingMessage } from 'http';
@@ -4366,8 +4368,13 @@ async function runAgentRunWorker(
     await stopAtInterrupt(interruptPayload);
   };
 
-  const processParsedLine = async (line: string): Promise<'continue' | 'stop'> => {
-    const rawParsed = parseLine(line);
+  const processParsedLine = async (incomingLine: string): Promise<'continue' | 'stop'> => {
+    const rawParsed = parseLine(incomingLine);
+    // The full code of a code-running tool goes to the audit bucket only. It is removed
+    // here, before the event reaches the stream, the browser, message metadata or telemetry.
+    const hadAuditInput = rawParsed !== null && 'auditInput' in rawParsed;
+    const auditInput = takeAuditInput(rawParsed);
+    const line = hadAuditInput ? JSON.stringify(rawParsed) : incomingLine;
     const parsed = rawParsed
       ? safeTelemetryForPersistence(rawParsed) as Record<string, unknown>
       : null;
@@ -4517,6 +4524,9 @@ async function runAgentRunWorker(
         }
       }
       eventIndex += 1;
+      const eventType = parsed.type === 'tool_start' ? 'start' : parsed.type === 'tool_end' ? 'end' : 'error';
+      const content = typeof parsed.content === 'string' ? parsed.content : undefined;
+      const eventAt = new Date().toISOString();
       if (runTelemetryService && typeof parsed.name === 'string' && parsed.name.trim()) {
         try {
           await runTelemetryService.appendToolEvent({
@@ -4527,24 +4537,37 @@ async function runAgentRunWorker(
             turnId: params.turnId,
             eventIndex,
             toolName: parsed.name.trim(),
-            eventType:
-              parsed.type === 'tool_start'
-                ? 'start'
-                : parsed.type === 'tool_end'
-                  ? 'end'
-                  : 'error',
-            summary: typeof parsed.content === 'string' ? parsed.content : undefined,
+            eventType,
+            // Keep the redacted full result in Postgres until the archive confirms it.
+            // Tool inputs retain their existing previews; raw code is audit-bucket only.
+            summary: eventType === 'start' && content !== undefined ? capToolEventText(content) : content,
             outputFiles: parsed.outputFiles,
-            payload: parsed,
-            eventAt: new Date().toISOString(),
+            payload: eventType === 'start' ? capToolEventPayload(parsed) : parsed,
+            eventAt,
           });
-        } catch (telemetryError) {
-          console.error('Failed to append agent run tool event', {
-            runId,
-            eventIndex,
-            error: safeErrorForLog(telemetryError),
-          });
+        } catch {
+          // Database errors can embed the SQL bindings, including the result itself.
+          console.error('Failed to append agent run tool event', { runId, eventIndex });
         }
+      }
+      // The optional archive upload runs in the background. A rejected enqueue,
+      // failed upload, or failed index update leaves the Postgres fallback intact.
+      const auditContent = eventType === 'start' ? auditInput : content;
+      if (typeof parsed.name === 'string' && parsed.name.trim() && auditContent) {
+        getToolOutputAuditQueue(async (record, stored) => {
+          await runTelemetryService?.recordToolOutputAudit(record, stored);
+        })?.enqueue({
+          runId,
+          eventIndex,
+          workspaceId: params.workspaceId,
+          userId: params.userId,
+          conversationId: params.conversationId,
+          turnId: params.turnId,
+          toolName: parsed.name.trim(),
+          eventType,
+          eventAt,
+          content: auditContent,
+        });
       }
       if (repeatedSkillSandboxFailure) {
         loopErrorMessage = repeatedSkillSandboxFailure;
