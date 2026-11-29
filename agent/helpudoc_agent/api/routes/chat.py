@@ -43,6 +43,7 @@ from helpudoc_agent.langfuse_callbacks import (
     langfuse_langchain_callbacks,
     patch_current_trace_skill,
 )
+from helpudoc_agent.message_provenance import is_summary_message
 from helpudoc_agent.memory_store import MemoryStoreManager
 from helpudoc_agent.mcp_manager import describe_mcp_servers
 from helpudoc_agent.plan_gates import (
@@ -1357,6 +1358,8 @@ def register_chat_routes(
         messages = _extract_messages(chunk)
         if messages:
             for msg in reversed(messages):
+                if is_summary_message(msg):
+                    continue
                 text = _message_to_text(msg)
                 payload = extract_interrupt_payload_from_tool_text(text)
                 if payload:
@@ -1394,6 +1397,31 @@ def register_chat_routes(
         ):
             return data[1]
         return {}
+
+    def _is_summarization_event(event: Any) -> bool:
+        """True for model output from LangChain's SummarizationMiddleware.
+
+        Its summary call runs inside the agent graph, so under streaming its tokens
+        arrive as ordinary model events. Relaying them showed the internal
+        "SESSION INTENT / SUMMARY / ARTIFACTS / NEXT STEPS" summary to the user as
+        the answer. LangChain tags the call with lc_source=summarization; the node
+        name is checked too in case a library upgrade drops the tag.
+        """
+        candidates: List[Any] = []
+        if isinstance(event, (list, tuple)) and len(event) >= 2:
+            candidates.append(event[1])
+        record = _event_record(event)
+        if isinstance(record, dict):
+            candidates.append(record.get("metadata"))
+        candidates.append(_v3_event_metadata(_event_raw_data(event)))
+        for metadata in candidates:
+            if not isinstance(metadata, dict):
+                continue
+            if str(metadata.get("lc_source") or "") == "summarization":
+                return True
+            if str(metadata.get("langgraph_node") or "").startswith("SummarizationMiddleware"):
+                return True
+        return False
 
     def _event_method(event: Any) -> str:
         event = _event_record(event)
@@ -1602,6 +1630,8 @@ def register_chat_routes(
                 messages = _extract_messages(candidate)
                 if include_message_fallback and messages:
                     for msg in reversed(messages):
+                        if is_summary_message(msg):
+                            continue
                         payload = extract_interrupt_payload_from_tool_text(_message_to_text(msg))
                         if payload:
                             return payload
@@ -1620,6 +1650,25 @@ def register_chat_routes(
         method = _event_method(event)
         data = _event_data(event)
         run_key = _event_run_id(event) or method
+
+        if _is_summarization_event(event):
+            # Drop every text event, including content-block-finish: with no deltas
+            # recorded, the finish branch below would emit the whole summary as its
+            # "missing suffix". Progress events still flow so the run looks the same.
+            if method in {
+                "on_chat_model_stream",
+                "on_llm_stream",
+                "messages",
+                "content-block-start",
+                "content-block-delta",
+                "content-block-finish",
+            }:
+                return False
+            if method in {"on_chat_model_end", "on_llm_end", "message-finish"}:
+                logger.info(
+                    "Context summarization ran (workspace=%s); its output was kept out of the chat stream",
+                    handler._workspace_id,
+                )
 
         if method in {"on_chat_model_start", "on_llm_start", "message-start"}:
             name = _event_name(event) or "model"
@@ -2575,6 +2624,9 @@ def register_chat_routes(
                     if inspect.isawaitable(event_stream):
                         event_stream = await event_stream
                     async for event in event_stream:
+                        if _is_summarization_event(event):
+                            await _emit_v3_event(event, handler, suppress_interrupt_tool_start=is_resume_stream)
+                            continue
                         data = _event_data(event)
                         method = _event_method(event)
                         if method in {"on_chain_end", "values", "updates"} and data is not None:
