@@ -60,7 +60,9 @@ class LangfuseCallbacksTest(unittest.TestCase):
         with patch.dict(os.environ, env, clear=False):
             if not _langfuse_installed():
                 self.skipTest("langfuse package not installed")
-            with patch("helpudoc_agent.langfuse_handler.TrimmedLangfuseHandler", return_value=MagicMock(name="handler")) as mock_cb:
+            with patch("helpudoc_agent.langfuse_handler.metadata_client"), patch(
+                "helpudoc_agent.langfuse_handler.MetadataLangfuseHandler", return_value=MagicMock(name="handler")
+            ) as mock_cb:
                 out = langfuse_langchain_callbacks()
         self.assertEqual(len(out), 1)
         mock_cb.assert_called_once()
@@ -68,7 +70,9 @@ class LangfuseCallbacksTest(unittest.TestCase):
     @unittest.skipUnless(_langfuse_installed(), "langfuse package not installed")
     def test_returns_handler_when_configured(self) -> None:
         with patch.dict(os.environ, self._base_env(), clear=False):
-            with patch("helpudoc_agent.langfuse_handler.TrimmedLangfuseHandler", return_value=MagicMock(name="handler")) as mock_cb:
+            with patch("helpudoc_agent.langfuse_handler.metadata_client"), patch(
+                "helpudoc_agent.langfuse_handler.MetadataLangfuseHandler", return_value=MagicMock(name="handler")
+            ) as mock_cb:
                 out = langfuse_langchain_callbacks()
         self.assertEqual(len(out), 1)
         mock_cb.assert_called_once()

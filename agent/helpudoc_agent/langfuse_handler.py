@@ -1,223 +1,160 @@
-"""Langfuse handler that records each piece of a run once.
+"""Send explicitly allowed observability metadata, never LangChain payloads."""
 
-The stock CallbackHandler stores the whole graph state on every chain span. Each model
-step runs six of those (middleware hooks and the model wrapper), so one step stored the
-conversation seven times, attachments included: 19 GB of raw events in two weeks in
-production, which filled MinIO and stopped user uploads.
-
-What is kept, so a trace still shows exactly what happened:
-
-- Model calls: the full prompt and reply.
-- Tool calls: the full input and output.
-- Nested chain spans: name, timing, errors and a short digest. Their state is the same
-  conversation that the model calls around them already hold.
-- The trace and its root span: the user's message and the final answer. FastAPI's request
-  span is the OpenTelemetry root and has neither, so Langfuse listed every trace as empty.
-
-File content (base64) is replaced by its name, type, size and SHA-256. The file itself is
-kept as an immutable workspace version. Redaction works on copies: the messages passed to
-a callback are the ones the model receives.
-"""
 from __future__ import annotations
 
-import base64
-import binascii
-import hashlib
-import logging
-import re
-from dataclasses import replace
-from typing import Any, Dict, Optional
+from asyncio import CancelledError
+from collections.abc import Mapping
+from functools import lru_cache
+from typing import Any
+from uuid import UUID
 
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
-from langfuse.langchain import CallbackHandler
-from langgraph.types import Command
+from langchain_core.callbacks import BaseCallbackHandler
+from langfuse import Langfuse
+from langgraph.errors import GraphInterrupt
+from opentelemetry import context
+from opentelemetry.sdk.trace import TracerProvider
 
-logger = logging.getLogger(__name__)
-
-# Shorter values are not worth replacing.
-_MIN_BASE64_CHARS = 200
-# A nested chain's own (non-message) output is kept up to this size.
-_MAX_SMALL_VALUE_CHARS = 2000
-_MIME_KEYS = ("mime_type", "mimeType", "media_type")
-_DATA_URL_RE = re.compile(r"data:([\w.+-]+/[\w.+-]+);base64,([A-Za-z0-9+/_=-]{%d,})" % _MIN_BASE64_CHARS)
-
-
-def _fingerprint(data: Any) -> Dict[str, Any]:
-    if isinstance(data, str):
-        try:
-            data = base64.b64decode(data, altchars=b"-_" if ("-" in data or "_" in data) else None)
-        except (binascii.Error, ValueError):
-            data = data.encode("utf-8", "replace")
-    return {"size_bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+# Tool strings can originate in workspace or MCP configuration. Unknown tools
+# still get a span, but only built-in names are exported as labels.
+_TOOL_NAMES = frozenset({
+    "eval", "run_skill_python_script", "ls", "glob", "grep", "read_file", "write_file",
+    "edit_file", "write_todos", "list_skills", "load_skill", "get_image_url",
+    "request_clarification", "request_human_action", "request_plan_approval",
+    "request_interaction", "workflow_action", "task",
+})
 
 
-def _data_url_note(match: re.Match[str]) -> str:
-    info = _fingerprint(match.group(2))
-    return f"[file omitted from trace: {match.group(1)}, {info['size_bytes']} bytes, sha256 {info['sha256']}]"
+@lru_cache(maxsize=1)
+def metadata_client(public_key: str, secret_key: str, base_url: str) -> Langfuse:
+    # Do not attach this exporter's processor to the application's global tracer.
+    return Langfuse(public_key=public_key, secret_key=secret_key, base_url=base_url, tracer_provider=TracerProvider())
 
 
-def redact_files(value: Any) -> Any:
-    """A copy of value with file content replaced by a fingerprint. Text is unchanged."""
-    if isinstance(value, str):
-        return _DATA_URL_RE.sub(_data_url_note, value) if ";base64," in value else value
-    if isinstance(value, BaseMessage):
-        return value.model_copy(update={"content": redact_files(value.content)})
-    if isinstance(value, Command):
-        return replace(value, update=redact_files(value.update))
-    if isinstance(value, dict):
-        has_mime = any(isinstance(value.get(key), str) for key in _MIME_KEYS)
-        out: Dict[Any, Any] = {}
-        for key, item in value.items():
-            is_file = (key == "base64" or (key == "data" and has_mime)) and isinstance(item, (str, bytes))
-            if is_file and len(item) >= _MIN_BASE64_CHARS:
-                out["omitted_from_trace"] = _fingerprint(item)
-            else:
-                out[key] = redact_files(item)
-        return out
-    if isinstance(value, list):
-        return [redact_files(item) for item in value]
-    if isinstance(value, tuple) and type(value) is tuple:
-        return tuple(redact_files(item) for item in value)
-    return value
+def _token_counts(response: Any) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    # Alternatives for one prompt may share the same usage; use the first
+    # generation reporting usage in each input group, not every alternative.
+    for batch in response.generations:
+        for generation in batch:
+            usage = getattr(getattr(generation, "message", None), "usage_metadata", None)
+            if isinstance(usage, Mapping):
+                for field in ("input_tokens", "output_tokens", "total_tokens"):
+                    value = usage.get(field)
+                    if type(value) is int and value >= 0:
+                        key = field.removesuffix("_tokens")
+                        counts[key] = counts.get(key, 0) + value
+                break
+    if not counts and isinstance(response.llm_output, Mapping):
+        usage = response.llm_output.get("token_usage")
+        if isinstance(usage, Mapping):
+            for source, target in (("prompt_tokens", "input"), ("completion_tokens", "output"), ("total_tokens", "total")):
+                value = usage.get(source)
+                if type(value) is int and value >= 0:
+                    counts[target] = value
+    return counts
 
 
-def _digest(value: Any) -> Any:
-    """What a nested chain handled, without copying the conversation."""
-    if value is None:
-        return None
-    if isinstance(value, Command):
-        return {"command": _digest(value.update), "goto": str(value.goto)[:200] if value.goto else None}
-    if isinstance(value, dict):
-        out: Dict[str, Any] = {}
-        for key, item in value.items():
-            if isinstance(item, (list, tuple)):
-                out[f"{key}_count"] = len(item)
-            elif isinstance(item, dict):
-                out[f"{key}_keys"] = len(item)
-            elif isinstance(item, (str, int, float, bool)) or item is None:
-                out[str(key)] = item[:_MAX_SMALL_VALUE_CHARS] if isinstance(item, str) else item
-            else:
-                out[str(key)] = type(item).__name__
-        return out
-    if isinstance(value, (list, tuple)):
-        return {"count": len(value)}
-    if isinstance(value, (str, int, float, bool)):
-        return value[:_MAX_SMALL_VALUE_CHARS] if isinstance(value, str) else value
-    return {"type": type(value).__name__}
+class MetadataLangfuseHandler(BaseCallbackHandler):
+    """Only project data we construct here crosses into the Langfuse SDK."""
 
+    def __init__(self, client: Langfuse):
+        self.client = client
+        self._runs: dict[UUID, Any] = {}
+        self._parents: dict[UUID, UUID | None] = {}
+        self._interrupted: set[UUID] = set()
+        self._root_trace_id: str | None = None
 
-def _messages_of(state: Any) -> list:
-    messages = state.get("messages") if isinstance(state, dict) else getattr(state, "messages", None)
-    # A graph may wrap the list (for example in Overwrite).
-    messages = getattr(messages, "value", messages)
-    return list(messages) if isinstance(messages, (list, tuple)) else []
+    def get_trace_id(self) -> str | None:
+        return self._root_trace_id
 
+    def get_trace_url(self, trace_id: str) -> str | None:
+        return self.client.get_trace_url(trace_id=trace_id)
 
-def _is_user(message: Any) -> bool:
-    if isinstance(message, dict):
-        return message.get("role") in {"user", "human"}
-    # Summaries and Lumo's own notes are HumanMessages with an lc_source.
-    return isinstance(message, HumanMessage) and not message.additional_kwargs.get("lc_source")
-
-
-def user_input(inputs: Any) -> Any:
-    """The user's message for this run, or the answer that resumed it."""
-    if isinstance(inputs, Command):
-        return {"resume": redact_files(inputs.resume)}
-    for message in reversed(_messages_of(inputs)):
-        if _is_user(message):
-            return redact_files(message.get("content") if isinstance(message, dict) else message.content)
-    return _digest(inputs)
-
-
-def final_output(outputs: Any) -> Any:
-    """Lumo's answer, or why there is none."""
-    if isinstance(outputs, dict) and outputs.get("__interrupt__"):
-        return {"status": "waiting for the user"}
-    messages = _messages_of(outputs)
-    last = messages[-1] if messages else None
-    if isinstance(last, AIMessage):
-        text = last.text if isinstance(last.text, str) else last.text()
-        if text.strip():
-            return text
-        if last.tool_calls:
-            return {"status": "ended on tool calls", "tools": [call["name"] for call in last.tool_calls]}
-        return {"status": "no reply"}
-    if messages:
-        return {"status": "no reply"}
-    return _digest(outputs)
-
-
-class TrimmedLangfuseHandler(CallbackHandler):
-    def _update_trace(self, run_id: Any, **fields: Any) -> None:
-        try:
-            observation = self.runs.get(run_id)
-            if observation is not None:
-                observation.update_trace(**fields)
-        except Exception:
-            logger.debug("Langfuse trace update skipped", exc_info=True)
-
-    def on_chain_start(self, serialized, inputs, *, run_id, parent_run_id=None, **kwargs: Any) -> Any:
-        is_root = parent_run_id is None
-        recorded = self._safe(user_input if is_root else _digest, inputs)
-        result = super().on_chain_start(serialized, recorded, run_id=run_id, parent_run_id=parent_run_id, **kwargs)
-        if is_root:
-            name = kwargs.get("name")
-            self._update_trace(run_id, input=recorded, **({"name": name} if name else {}))
-        return result
-
-    def on_chain_end(self, outputs, *, run_id, parent_run_id=None, **kwargs: Any) -> Any:
-        kwargs.pop("inputs", None)  # the full state again; the start already recorded it
-        is_root = parent_run_id is None
-        recorded = self._safe(final_output if is_root else _digest, outputs)
-        if is_root:
-            self._update_trace(run_id, output=recorded)
-        return super().on_chain_end(recorded, run_id=run_id, parent_run_id=parent_run_id, **kwargs)
-
-    def on_chain_error(self, error, *, run_id, parent_run_id=None, **kwargs: Any) -> None:
-        kwargs.pop("inputs", None)
-        if parent_run_id is None:
-            kind = type(error).__name__
-            if "Interrupt" in kind:
-                output: Dict[str, Any] = {"status": "waiting for the user"}
-            elif kind == "CancelledError":
-                output = {"status": "stopped"}
-            else:
-                output = {"status": "failed", "error": f"{kind}: {error}"[:_MAX_SMALL_VALUE_CHARS]}
-            self._update_trace(run_id, output=output)
-        super().on_chain_error(error, run_id=run_id, parent_run_id=parent_run_id, **kwargs)
-
-    def on_chat_model_start(self, serialized, messages, *, run_id, parent_run_id=None, **kwargs: Any) -> Any:
-        recorded = self._safe(redact_files, messages, fallback=[[]])
-        result = super().on_chat_model_start(
-            serialized, recorded, run_id=run_id, parent_run_id=parent_run_id, **kwargs
-        )
-        if parent_run_id is None:  # a direct model call, such as internal analysis
-            name = kwargs.get("name")
-            prompt = user_input({"messages": recorded[0] if recorded else []})
-            self._update_trace(run_id, input=prompt, **({"name": name} if name else {}))
-        return result
-
-    def on_llm_end(self, response, *, run_id, parent_run_id=None, **kwargs: Any) -> Any:
-        kwargs.pop("inputs", None)
-        if parent_run_id is None:
+    def _start(self, run_id: UUID, parent_id: UUID | None, name: str, kind: str) -> None:
+        if parent_id is not None:
+            parent = self._runs.get(parent_id)
+            if parent is None:
+                return
+            span = parent.start_observation(name=name, as_type=kind)
+        else:
+            # A separate root also prevents inheritance of framework or request baggage.
+            token = context.attach(context.Context())
             try:
-                message = response.generations[-1][-1].message
-                self._update_trace(run_id, output=final_output({"messages": [message]}))
-            except Exception:
-                logger.debug("Langfuse trace output skipped", exc_info=True)
-        return super().on_llm_end(response, run_id=run_id, parent_run_id=parent_run_id, **kwargs)
+                span = self.client.start_observation(name=name, as_type=kind)
+            finally:
+                context.detach(token)
+            self._root_trace_id = span.trace_id
+        self._runs[run_id] = span
+        self._parents[run_id] = parent_id
 
-    def on_tool_end(self, output, *, run_id, parent_run_id=None, **kwargs: Any) -> Any:
-        return super().on_tool_end(
-            self._safe(redact_files, output), run_id=run_id, parent_run_id=parent_run_id, **kwargs
-        )
-
-    @staticmethod
-    def _safe(function, value: Any, fallback: Optional[Any] = None) -> Any:
-        # Tracing must never break a run, and a failed trim must not fall back to the raw value.
+    def _finish(self, run_id: UUID, status: str, **kwargs: Any) -> None:
+        self._parents.pop(run_id, None)
+        self._interrupted.discard(run_id)
+        span = self._runs.pop(run_id, None)
+        if span is None:
+            return
         try:
-            return function(value)
-        except Exception:
-            logger.warning("Langfuse value could not be trimmed; omitted from the trace", exc_info=True)
-            return fallback
+            span.update(
+                level="ERROR" if status == "failed" else "DEFAULT",
+                status_message=status,
+                **kwargs,
+            )
+        finally:
+            span.end()
+
+    def _error(self, run_id: UUID, error: BaseException) -> None:
+        status = (
+            "interrupted" if isinstance(error, GraphInterrupt)
+            else "cancelled" if isinstance(error, CancelledError)
+            else "failed"
+        )
+        if status == "interrupted":
+            parent_id = self._parents.get(run_id)
+            while parent_id is not None:
+                self._interrupted.add(parent_id)
+                parent_id = self._parents.get(parent_id)
+        self._finish(run_id, status)
+
+    def on_chain_start(self, serialized, inputs, *, run_id, parent_run_id=None, **kwargs):
+        self._start(run_id, parent_run_id, "helpudoc.run" if parent_run_id is None else "chain", "chain")
+
+    def on_chain_end(self, outputs, *, run_id, **kwargs):
+        interrupted = run_id in self._interrupted or (
+            isinstance(outputs, dict) and bool(outputs.get("__interrupt__"))
+        )
+        self._finish(run_id, "interrupted" if interrupted else "ok")
+
+    def on_chain_error(self, error, *, run_id, **kwargs):
+        self._error(run_id, error)
+
+    def on_chat_model_start(self, serialized, messages, *, run_id, parent_run_id=None, **kwargs):
+        self._start(run_id, parent_run_id, "model", "generation")
+
+    def on_llm_start(self, serialized, prompts, *, run_id, parent_run_id=None, **kwargs):
+        self._start(run_id, parent_run_id, "model", "generation")
+
+    def on_llm_end(self, response, *, run_id, **kwargs):
+        self._finish(run_id, "ok", usage_details=_token_counts(response) or None)
+
+    def on_llm_error(self, error, *, run_id, **kwargs):
+        self._error(run_id, error)
+
+    def on_tool_start(self, serialized, input_str, *, run_id, parent_run_id=None, **kwargs):
+        name = serialized.get("name") if isinstance(serialized, dict) else None
+        label = name if isinstance(name, str) and name in _TOOL_NAMES else "tool"
+        self._start(run_id, parent_run_id, label, "tool")
+
+    def on_tool_end(self, output, *, run_id, **kwargs):
+        self._finish(run_id, "failed" if getattr(output, "status", None) == "error" else "ok")
+
+    def on_tool_error(self, error, *, run_id, **kwargs):
+        self._error(run_id, error)
+
+    def on_retriever_start(self, serialized, query, *, run_id, parent_run_id=None, **kwargs):
+        self._start(run_id, parent_run_id, "retriever", "retriever")
+
+    def on_retriever_end(self, documents, *, run_id, **kwargs):
+        self._finish(run_id, "ok")
+
+    def on_retriever_error(self, error, *, run_id, **kwargs):
+        self._error(run_id, error)

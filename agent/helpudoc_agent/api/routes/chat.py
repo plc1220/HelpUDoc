@@ -41,7 +41,6 @@ from helpudoc_agent.interrupt_payloads import (
 from helpudoc_agent.langfuse_callbacks import (
     emit_langfuse_trace_payload,
     langfuse_langchain_callbacks,
-    patch_current_trace_skill,
 )
 from helpudoc_agent.message_provenance import is_summary_message
 from helpudoc_agent.memory_store import MemoryStoreManager
@@ -108,7 +107,6 @@ from ..tagged_context import (
 from ..text_utils import (
     _format_exception,
     _safe_langfuse_tag,
-    _skill_id_from_loaded_skill_output,
     _clean_langfuse_value,
 )
 from ..tool_output import (
@@ -1188,10 +1186,6 @@ def register_chat_routes(
                         continue
                     dedup[path] = item
                 payload["outputFiles"] = list(dedup.values())
-            if name == "load_skill":
-                loaded_skill_id = _skill_id_from_loaded_skill_output(text)
-                if loaded_skill_id:
-                    patch_current_trace_skill(loaded_skill_id)
             if meta and meta.get("dashboardArtifact"):
                 payload["dashboardArtifact"] = meta["dashboardArtifact"]
             await self._emit(payload)
@@ -1807,10 +1801,6 @@ def register_chat_routes(
                     if path:
                         dedup[path] = item
                 payload["outputFiles"] = list(dedup.values())
-            if name == "load_skill":
-                loaded_skill_id = _skill_id_from_loaded_skill_output(text)
-                if loaded_skill_id:
-                    patch_current_trace_skill(loaded_skill_id)
             if meta and meta.get("dashboardArtifact"):
                 payload["dashboardArtifact"] = meta["dashboardArtifact"]
             await handler._emit(payload)
