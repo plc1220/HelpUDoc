@@ -20,6 +20,7 @@ from fastapi.responses import StreamingResponse
 from langchain_core.callbacks.base import AsyncCallbackHandler
 from langgraph.errors import GraphInterrupt, GraphRecursionError
 from langgraph.types import Command
+from helpudoc_agent.tools.workspace.builtins.conversation_archive import bind_run_conversation_archive
 
 from helpudoc_agent.configuration import Settings
 from helpudoc_agent.document_tool_guard import (
@@ -57,6 +58,7 @@ from helpudoc_agent.plan_gates import (
 )
 from helpudoc_agent.runtime.agent_registry import AgentRegistry
 from helpudoc_agent.run_checkpoints import settle_run_thread
+from helpudoc_agent.run_work import PARTIAL_NOTE, bind_run_work, stopped_at_the_limit
 from helpudoc_agent.skills_registry import (
     activate_skill_context,
     build_loaded_skill_text,
@@ -71,6 +73,7 @@ from helpudoc_agent.skills_registry import (
 from helpudoc_agent.state import AgentRuntimeState
 from helpudoc_agent.tools_and_schemas import GeminiClientManager
 from helpudoc_agent.utils import SourceTracker
+from helpudoc_agent.written_tool_call import is_written_tool_call, may_be_written_tool_call
 
 from ..auth_context import extract_agent_request_context
 from ..constants import (
@@ -290,6 +293,28 @@ def _research_source_contract_error(
     )
 
 
+
+
+_UNREADABLE_FILE_ERRORS = (
+    "Request contains an invalid argument",
+    "The document has no pages",
+    "Unable to process input image",
+)
+
+
+def _attachment_error_message(error: str, content: List[Dict[str, Any]] | None) -> str:
+    """Plain words when the model rejects a request that carries files."""
+    files = [block for block in content or [] if block.get("type") in {"file", "image"}]
+    # Only the replies Gemini gives for a file it cannot read. Anything else keeps its cause.
+    if not files or not any(reason in error for reason in _UNREADABLE_FILE_ERRORS):
+        return error
+    names = [str(block["filename"]) for block in files if block.get("filename")]
+    label = ", ".join(names) if names else "an attached file"
+    return (
+        f"Lumo could not process {label}. The file may be damaged, password-protected or in a "
+        "format the model cannot read. Check that it opens, then upload it again or send your "
+        "message without it."
+    )
 
 
 def _tool_start_event(name: str, preview: str) -> Dict[str, Any]:
@@ -950,6 +975,8 @@ def register_chat_routes(
             self._native_dashboard_builder_calls = 0
             self._native_dashboard_builder_run_keys: Set[str] = set()
             self._v3_text_blocks: Dict[Tuple[str, str], str] = {}
+            # Text that may be a tool call the model wrote; shown once it cannot be one.
+            self._v3_held_text: Dict[Tuple[str, str], str] = {}
             self._cancel_run: Optional[Callable[[], None]] = None
             self._terminal_tool_failure_counts: Dict[str, int] = {}
             self._fatal_tool_failure_message = ""
@@ -1702,11 +1729,18 @@ def register_chat_routes(
             block_key = (run_key, _content_block_index(event))
             if method == "content-block-start":
                 handler._v3_text_blocks[block_key] = ""
+                handler._v3_held_text[block_key] = ""
                 return False
             text = _content_block_text(event)
             text = strip_interrupt_payload_marker(text)
             if method == "content-block-delta":
                 if text and not _is_internal_stream_text(text):
+                    if block_key in handler._v3_held_text:
+                        text = handler._v3_held_text[block_key] + text
+                        if may_be_written_tool_call(text):
+                            handler._v3_held_text[block_key] = text
+                            return False
+                        del handler._v3_held_text[block_key]
                     handler._v3_text_blocks[block_key] = handler._v3_text_blocks.get(block_key, "") + text
                     await handler._emit({"type": "token", "content": text, "role": "assistant"})
                 return False
@@ -1717,6 +1751,10 @@ def register_chat_routes(
             # Emit only that missing suffix so the final answer is complete
             # without appending the full Markdown document a second time.
             streamed_text = handler._v3_text_blocks.get(block_key, "")
+            held_text = handler._v3_held_text.pop(block_key, "")
+            if not streamed_text and is_written_tool_call(text or held_text):
+                return False
+            text = text or held_text
             if not text or _is_internal_stream_text(text) or text == streamed_text:
                 return False
             if text.startswith(streamed_text):
@@ -1738,6 +1776,11 @@ def register_chat_routes(
             return False
 
         if method in {"on_chat_model_end", "on_llm_end", "message-finish"}:
+            # Normally released by content-block-finish; never lose text if a block had none.
+            for block_key in [key for key in handler._v3_held_text if key[0] == run_key]:
+                held_text = handler._v3_held_text.pop(block_key)
+                if held_text and not is_written_tool_call(held_text):
+                    await handler._emit({"type": "token", "content": held_text, "role": "assistant"})
             await handler._emit({"type": "model_end", "name": _event_name(event) or "model"})
             return False
 
@@ -2422,6 +2465,14 @@ def register_chat_routes(
         )
 
         async def _agent_runner():
+            # This run's own earlier messages, bound to this task only (see
+            # conversation_archive.py). Resumes and other callers get none.
+            bind_run_conversation_archive(
+                message.conversationArchive
+                if resume_decisions is None and resume_value is None
+                else None
+            )
+            bind_run_work()
             lf_handlers = langfuse_langchain_callbacks()
             run_thread_config: Dict[str, Any] | None = None
             try:
@@ -3015,6 +3066,10 @@ def register_chat_routes(
                         for event_payload in _emit_text("assistant", text):
                             await handler._emit(event_payload)
 
+                if stopped_at_the_limit():
+                    emitted = True
+                    await handler._emit({"type": "token", "content": PARTIAL_NOTE, "role": "assistant"})
+
                 if not emitted and not handler.has_events:
                     await handler._emit(
                         {
@@ -3050,8 +3105,9 @@ def register_chat_routes(
                     )
                 else:
                     error_message = _format_exception(exc)
-                stream_error_message = error_message
                 logger.exception("Agent stream error: %s", error_message)
+                error_message = _attachment_error_message(error_message, message.messageContent)
+                stream_error_message = error_message
                 await handler._emit({"type": "error", "message": error_message})
                 await _emit_progress(
                     handler,

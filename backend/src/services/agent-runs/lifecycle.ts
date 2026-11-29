@@ -1,5 +1,6 @@
 import type { NotificationService } from '../notificationService';
 import { getToolOutputAuditQueue, takeAuditInput } from '../toolOutputAudit';
+import type { ConversationArchive } from '../conversationArchive';
 import { capToolEventPayload, capToolEventText } from '../../lib/toolEventSummary';
 import { createHash, randomUUID } from 'crypto';
 import { isFrontendSlidesEditExistingRun, slideEditArtifactCandidates } from './slideEditIntent';
@@ -82,6 +83,12 @@ type StartRunParams = {
   userPrompt?: string;
   /** Files the user @-referenced for this turn. */
   taggedFileRefs?: Array<{ fileId: number; version?: number; name?: string }>;
+  /**
+   * Earlier messages of the user's own conversation (conversationArchive.ts). Kept in
+   * memory for this run only: serializeRunContext does not write it to Redis, so a resumed
+   * or recovered run has none.
+   */
+  conversationArchive?: ConversationArchive;
 };
 
 type RunPendingInterrupt = {
@@ -2565,15 +2572,39 @@ export const normalizeWorkflowActionEvent = (value: unknown): WorkflowActionEven
   };
 };
 
-const buildTerminalConversationSummary = (status: AgentRunStatus, error?: string): string => {
+export const skillSandboxFailureLimit = (content: string): number =>
+  (content.includes('Load a skill before running a skill script') ? 5 : 2);
+
+/** What the user reads for an error whose own text only helps an engineer. The error stays in the run record. */
+export const plainRunError = (error?: string): string => {
+  const text = (error || '').trim();
+  return /recursion limit/i.test(text)
+    ? 'Lumo reached its work limit for this request before it could finish. Ask for a smaller part, or send "continue".'
+    : text;
+};
+
+/** A run that produced something the user can see does not need a written reply. */
+export const buildTerminalConversationSummary = (
+  status: AgentRunStatus,
+  error?: string,
+  snapshot: Pick<ConversationRunSnapshot, 'toolEvents' | 'workflowActions' | 'pendingInterrupt'> = {},
+): string => {
   if (status === 'completed') {
-    return 'Completed successfully.';
+    const visibleResult = Boolean(
+      snapshot.pendingInterrupt
+      || snapshot.workflowActions?.length
+      || snapshot.toolEvents?.some((event) => event.outputFiles?.length),
+    );
+    return visibleResult
+      ? 'Completed successfully.'
+      : 'Lumo finished without writing a reply. Please send your message again.';
   }
   if (status === 'cancelled') {
     return 'The run was stopped.';
   }
   if (status === 'failed') {
-    return error?.trim() ? `The run failed: ${error.trim()}` : 'The run failed.';
+    const reason = plainRunError(error);
+    return reason ? `The run failed: ${reason}` : 'The run failed.';
   }
   return '';
 };
@@ -2591,7 +2622,7 @@ const persistRunConversationMessage = async (
   const assistantText = snapshot.assistantText?.trim() ? snapshot.assistantText : '';
   const terminalSummary =
     !assistantText && (status === 'completed' || status === 'failed' || status === 'cancelled')
-      ? buildTerminalConversationSummary(status, snapshot.error)
+      ? buildTerminalConversationSummary(status, snapshot.error, snapshot)
       : '';
   const text = assistantText || terminalSummary;
   const metadata: ConversationMessageMetadata = {
@@ -4506,9 +4537,10 @@ async function runAgentRunWorker(
           const signature = `${coerceText(parsed.name).trim()}\u0000${coerceText(parsed.content).trim()}`;
           const failureCount = (skillSandboxFailureCounts.get(signature) || 0) + 1;
           skillSandboxFailureCounts.set(signature, failureCount);
-          if (failureCount >= 2) {
+          // A missing skill is recoverable: the tool tells Lumo what to use instead.
+          if (failureCount >= skillSandboxFailureLimit(coerceText(parsed.content))) {
             repeatedSkillSandboxFailure =
-              'Agent stopped because the skill sandbox returned the same terminal error twice. Retrying the same request cannot succeed.';
+              'Agent stopped because the skill sandbox returned the same terminal error repeatedly. Retrying the same request cannot succeed.';
           }
         }
       }
@@ -4733,6 +4765,7 @@ async function runAgentRunWorker(
         })
       : await agentStreamClient.runAgentStream(params.persona, params.workspaceId, params.prompt, params.history, {
           forceReset: params.forceReset,
+          conversationArchive: params.conversationArchive,
           signal: controller.signal,
           authToken: params.authToken,
           messageContent: params.messageContent,

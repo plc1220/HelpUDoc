@@ -27,6 +27,8 @@ from typing import Any, Callable, Sequence
 from langchain.agents.middleware.summarization import SummarizationMiddleware
 from langchain_core.messages import AnyMessage, HumanMessage
 
+from helpudoc_agent.middleware.empty_reply import NUDGE_SOURCE
+
 logger = logging.getLogger(__name__)
 
 from helpudoc_agent.message_provenance import is_summary_message
@@ -86,9 +88,10 @@ Respond only with the sections above."""
 
 
 def _is_user_turn(message: AnyMessage) -> bool:
-    # A previous summary is also a HumanMessage; it is not something the user asked.
+    # A previous summary and Lumo's own notes are also HumanMessages; the user wrote neither.
     return isinstance(message, HumanMessage) and (
         not is_summary_message(message)
+        and message.additional_kwargs.get("lc_source") != NUDGE_SOURCE
         and message.additional_kwargs.get("helpudoc_internal_retry") is not True
     )
 
