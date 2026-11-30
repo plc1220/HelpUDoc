@@ -5,17 +5,7 @@ import os
 import re
 from typing import Optional
 
-from .constants import _LOADED_SKILL_OUTPUT_ID, _LOCAL_DEV_AGENT_JWT_SECRET
-
-
-def _skill_id_from_loaded_skill_output(text: str) -> Optional[str]:
-    if not isinstance(text, str) or not text.strip():
-        return None
-    match = _LOADED_SKILL_OUTPUT_ID.search(text)
-    if not match:
-        return None
-    cleaned = match.group(1).strip()
-    return cleaned or None
+from .constants import _LOCAL_DEV_AGENT_JWT_SECRET
 
 
 def _get_agent_jwt_secret() -> str:

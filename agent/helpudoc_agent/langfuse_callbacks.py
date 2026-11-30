@@ -33,96 +33,28 @@ def langfuse_langchain_callbacks() -> List[Any]:
         )
         return []
     try:
-        from langfuse.langchain import CallbackHandler
+        from helpudoc_agent.langfuse_handler import MetadataLangfuseHandler, metadata_client
     except ModuleNotFoundError as exc:
         logger.warning("Langfuse LangChain integration unavailable: %s", exc)
         return []
-    return [CallbackHandler()]
+    try:
+        return [MetadataLangfuseHandler(metadata_client(public_key, secret_key, base_url))]
+    except Exception:
+        # Tracing must never stop a chat run.
+        logger.warning("Langfuse handler could not be created; run continues untraced", exc_info=True)
+        return []
 
 
 def emit_langfuse_trace_payload(handlers: Sequence[Any]) -> Dict[str, str]:
-    """Best-effort trace id / URL for backend run metadata (non-blocking callers)."""
-    trace_id = ""
-    for h in handlers:
-        if not h:
+    """Best-effort project-scoped trace link for backend run metadata."""
+    for handler in handlers:
+        if not handler or not (trace_id := handler.get_trace_id()):
             continue
-        for attr in ("get_trace_id", "last_trace_id"):
-            if hasattr(h, attr):
-                val = getattr(h, attr)
-                if callable(val):
-                    try:
-                        val = val()
-                    except Exception:
-                        val = None
-                if isinstance(val, str) and val.strip():
-                    trace_id = val.strip()
-                    break
-        if trace_id:
-            break
-        root = getattr(h, "root", None)
-        rid = getattr(root, "id", None) if root is not None else None
-        if isinstance(rid, str) and rid.strip():
-            trace_id = rid.strip()
-            break
-        lf = getattr(h, "langfuse", None) or getattr(h, "client", None)
-        rid = getattr(lf, "trace_id", None) if lf is not None else None
-        if isinstance(rid, str) and rid.strip():
-            trace_id = rid.strip()
-            break
-    if not trace_id:
-        return {}
-    out: Dict[str, str] = {"traceId": trace_id}
-    trace_url = _resolve_trace_url_via_sdk(trace_id)
-    if trace_url:
-        out["traceUrl"] = trace_url
-    return out
-
-
-def _resolve_trace_url_via_sdk(trace_id: str) -> str:
-    """Project-scoped trace URL from Langfuse Python SDK v3+; empty string if unavailable."""
-    tid = (trace_id or "").strip()
-    if not tid:
-        return ""
-    try:
-        from langfuse import get_client
-
-        client = get_client()
-        getter = getattr(client, "get_trace_url", None)
-        if not callable(getter):
-            return ""
+        out = {"traceId": trace_id}
         try:
-            url = getter(trace_id=tid)
-        except TypeError:
-            url = getter(tid)
-        if isinstance(url, str) and url.strip():
-            return url.strip()
-    except Exception:
-        logger.debug("Langfuse get_trace_url failed for trace_id=%s", tid, exc_info=True)
-    return ""
-
-
-def patch_current_trace_skill(skill_id: str) -> None:
-    """Merge helpudoc_skill_id into the active Langfuse trace after load_skill (SDK v3+)."""
-    if not _tracing_enabled():
-        return
-    sid = (skill_id or "").strip()
-    if not sid:
-        return
-    try:
-        from langfuse import get_client
-
-        client = get_client()
-        updater = getattr(client, "update_current_trace", None)
-        if callable(updater):
-            updater(metadata={"helpudoc_skill_id": sid})
-            return
-    except Exception:
-        logger.debug("Langfuse patch_current_trace_skill (get_client) failed", exc_info=True)
-    try:
-        from langfuse.decorators import langfuse_context
-
-        updater = getattr(langfuse_context, "update_current_trace", None)
-        if callable(updater):
-            updater(metadata={"helpudoc_skill_id": sid})
-    except Exception:
-        logger.debug("Langfuse patch_current_trace_skill (langfuse_context) failed", exc_info=True)
+            if trace_url := handler.get_trace_url(trace_id):
+                out["traceUrl"] = trace_url
+        except Exception:
+            logger.debug("Langfuse trace URL unavailable", exc_info=True)
+        return out
+    return {}
