@@ -13,9 +13,12 @@ export type SpreadsheetCell = {
   missingValue?: boolean;
 };
 
+/** Excel's sheet states. "Very hidden" sheets can only be shown again from the VBA editor. */
+export type SheetVisibility = 'visible' | 'hidden' | 'veryHidden';
+
 export type SheetPreview = {
   name: string;
-  hidden: boolean;
+  visibility: SheetVisibility;
   isEmpty: boolean;
   /** Counted from A1 to the sheet's last used row and column, so they match the grid. */
   totalRows: number;
@@ -32,6 +35,13 @@ export type SheetPreview = {
 export type WorkbookPreview = { sheets: SheetPreview[] };
 
 export type SpreadsheetPreviewLimits = { maxRows: number; maxColumns: number };
+
+/** SheetJS stores visibility as Hidden: 0 visible, 1 hidden, 2 very hidden. A missing value means visible. */
+const toVisibility = (hidden: number | undefined): SheetVisibility => {
+  if (hidden === 1) return 'hidden';
+  if (hidden === 2) return 'veryHidden';
+  return 'visible';
+};
 
 const toPreviewCell = (address: string, cell: CellObject | undefined): SpreadsheetCell => {
   const formula = typeof cell?.f === 'string' && cell.f ? cell.f : undefined;
@@ -87,7 +97,7 @@ export function buildWorkbookPreview(
 
       return {
         name,
-        hidden: Boolean(sheetProps[index]?.Hidden),
+        visibility: toVisibility(sheetProps[index]?.Hidden),
         isEmpty,
         totalRows,
         totalColumns,

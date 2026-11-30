@@ -5,7 +5,7 @@ import '../../src/index.css';
 import FileRenderer from '../../src/components/FileRenderer';
 import { buildXlsxFixture, XLSX_FIXTURES, type XlsxFixtureName } from './xlsxFixtures';
 
-// Usage: /e2e/fixtures/xlsx-preview.html?fixture=multi|offset|emptyFirst&theme=light|dark
+// Usage: /e2e/fixtures/xlsx-preview.html?fixture=multi|offset|emptyFirst|hiddenFirst|allHidden&theme=light|dark
 const params = new URLSearchParams(window.location.search);
 const requested = params.get('fixture') ?? 'multi';
 const fixture = (requested in XLSX_FIXTURES ? requested : 'multi') as XlsxFixtureName;

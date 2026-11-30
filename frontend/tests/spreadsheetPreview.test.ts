@@ -24,10 +24,19 @@ const cell = (sheet: SheetPreview, address: string) => {
   return found;
 };
 
-test('every sheet is returned by name, in workbook order, with hidden sheets flagged', async () => {
+test('every sheet is returned by name, in workbook order, with its visibility', async () => {
   const { sheets } = await preview('multi');
   assert.deepEqual(sheets.map(sheet => sheet.name), ['Alpha', 'Beta', 'Secret', 'Big']);
-  assert.deepEqual(sheets.map(sheet => sheet.hidden), [false, false, true, false]);
+  assert.deepEqual(sheets.map(sheet => sheet.visibility), ['visible', 'visible', 'hidden', 'visible']);
+});
+
+test('hidden and very hidden sheets are told apart', async () => {
+  const { sheets } = await preview('hiddenFirst');
+  assert.deepEqual(sheets.map(sheet => sheet.name), ['Secret', 'Visible', 'Internal']);
+  assert.deepEqual(sheets.map(sheet => sheet.visibility), ['hidden', 'visible', 'veryHidden']);
+
+  const allHidden = await preview('allHidden');
+  assert.deepEqual(allHidden.sheets.map(sheet => sheet.visibility), ['hidden', 'veryHidden']);
 });
 
 test('blank rows and columns keep neighbouring values at their real addresses', async () => {

@@ -15,19 +15,30 @@ const limitLabel = (sheet: SheetPreview) => {
   return parts.length ? `Showing ${parts.join(' · ')}` : '';
 };
 
-/** Read-only workbook preview: one tab per sheet and an A1-based grid that keeps cell addresses. */
+/**
+ * Read-only workbook preview: one tab per visible sheet and an A1-based grid that keeps cell addresses.
+ * Like Excel's tab bar, hidden and very hidden sheets get no tab, and the first visible sheet opens.
+ */
 export default function SpreadsheetPreview({ preview }: { preview: WorkbookPreview }) {
-  const [selectedName, setSelectedName] = useState(() => preview.sheets[0]?.name ?? '');
-  const sheet = preview.sheets.find((item) => item.name === selectedName) ?? preview.sheets[0];
-  if (!sheet) return null;
+  const visibleSheets = preview.sheets.filter((item) => item.visibility === 'visible');
+  const [selectedName, setSelectedName] = useState(() => visibleSheets[0]?.name ?? '');
+  const sheet = visibleSheets.find((item) => item.name === selectedName) ?? visibleSheets[0];
+  // Excel can't save a workbook with every sheet hidden, but generated files can contain one.
+  if (!sheet) {
+    return (
+      <div className="spreadsheet-preview">
+        <p className="spreadsheet-preview-empty">This workbook has no visible sheets.</p>
+      </div>
+    );
+  }
   const limits = limitLabel(sheet);
 
   return (
     <div className="spreadsheet-preview">
       <div className="spreadsheet-preview-tabs">
         <TabList value={sheet.name} onChange={setSelectedName} size="sm" hasDivider aria-label="Worksheets">
-          {preview.sheets.map((item) => (
-            <Tab key={item.name} value={item.name} label={item.hidden ? `${item.name} (hidden)` : item.name} />
+          {visibleSheets.map((item) => (
+            <Tab key={item.name} value={item.name} label={item.name} />
           ))}
         </TabList>
       </div>

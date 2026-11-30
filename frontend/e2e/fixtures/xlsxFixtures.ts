@@ -8,7 +8,8 @@ import JSZip from 'jszip';
 
 /** Text, a number, or a formula. `saved` undefined writes no <v>; '' writes an empty <v></v>. */
 export type FixtureCell = string | number | { formula: string; saved?: string };
-export type FixtureSheet = { name: string; hidden?: boolean; cells: Record<string, FixtureCell> };
+/** `state` is written to the sheet's state attribute in workbook.xml; leave it out for a visible sheet. */
+export type FixtureSheet = { name: string; state?: 'hidden' | 'veryHidden'; cells: Record<string, FixtureCell> };
 
 const escapeXml = (value: string) =>
   value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -52,7 +53,7 @@ export async function buildXlsx(sheets: FixtureSheet[]): Promise<Uint8Array> {
   const sheetType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml';
   zip.file('[Content_Types].xml', `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>${sheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="${sheetType}"/>`).join('')}</Types>`);
   zip.file('_rels/.rels', '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>');
-  zip.file('xl/workbook.xml', `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${sheets.map((sheet, i) => `<sheet name="${escapeXml(sheet.name)}" sheetId="${i + 1}"${sheet.hidden ? ' state="hidden"' : ''} r:id="rId${i + 1}"/>`).join('')}</sheets></workbook>`);
+  zip.file('xl/workbook.xml', `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${sheets.map((sheet, i) => `<sheet name="${escapeXml(sheet.name)}" sheetId="${i + 1}"${sheet.state ? ` state="${sheet.state}"` : ''} r:id="rId${i + 1}"/>`).join('')}</sheets></workbook>`);
   zip.file('xl/_rels/workbook.xml.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}</Relationships>`);
   sheets.forEach((sheet, i) => zip.file(`xl/worksheets/sheet${i + 1}.xml`, sheetXml(sheet)));
   return zip.generateAsync({ type: 'uint8array' });
@@ -78,11 +79,22 @@ export const XLSX_FIXTURES = {
       },
     },
     { name: 'Beta', cells: { B3: 'hello from Beta' } },
-    { name: 'Secret', hidden: true, cells: { A1: 'hidden' } },
+    { name: 'Secret', state: 'hidden', cells: { A1: 'hidden' } },
     { name: 'Big', cells: bigCells },
   ],
   offset: [{ name: 'Sheet1', cells: { C3: 'C3 here' } }],
   emptyFirst: [{ name: 'Blank', cells: {} }, { name: 'Data', cells: { A1: 'x' } }],
+  // A hidden sheet comes first, so the preview must skip it and open "Visible".
+  hiddenFirst: [
+    { name: 'Secret', state: 'hidden', cells: { A1: 'hidden value' } },
+    { name: 'Visible', cells: { A1: 'shown' } },
+    { name: 'Internal', state: 'veryHidden', cells: { A1: 'very hidden value' } },
+  ],
+  // Excel refuses to save this, but generated files can contain it.
+  allHidden: [
+    { name: 'Only', state: 'hidden', cells: { A1: 'x' } },
+    { name: 'Deep', state: 'veryHidden', cells: { A1: 'y' } },
+  ],
 } satisfies Record<string, FixtureSheet[]>;
 
 export type XlsxFixtureName = keyof typeof XLSX_FIXTURES;
