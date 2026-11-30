@@ -545,7 +545,7 @@ spec:
             - name: DATABASE_URL
               value: "postgres://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@postgres:5432/$(POSTGRES_DB)"
             - name: AGENT_STORE_DATABASE_URL
-              value: "postgres://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@postgres:5432/$(POSTGRES_DB)"
+              value: "postgres://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@postgres:5432/$(POSTGRES_DB)?keepalives=1&keepalives_idle=60&keepalives_interval=10&keepalives_count=3"
             - name: WORKSPACE_ROOT
               valueFrom:
                 configMapKeyRef:
