@@ -42,6 +42,8 @@ def test_streamed_reasoning_and_tool_call_come_out() -> None:
         merged = chunk if merged is None else merged + chunk
 
     assert merged.additional_kwargs["reasoning_content"] == "User wants weather."
+    # The v3 event stream only carries reasoning that shows up as a content block.
+    assert {"type": "reasoning", "reasoning": "User wants weather."} in merged.content_blocks
     assert merged.tool_calls == [
         {"name": "get_weather", "args": {"city": "Kuala Lumpur"}, "id": "chatcmpl-tool-b53edcfe543c1681", "type": "tool_call"}
     ]

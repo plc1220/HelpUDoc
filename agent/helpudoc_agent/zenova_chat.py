@@ -14,6 +14,10 @@ class ChatZenova(ChatOpenAI):
 
     Stock ChatOpenAI drops non-standard delta fields. The reasoning text is
     copied to `additional_kwargs["reasoning_content"]`.
+
+    Chunks are tagged `model_provider="zenova"`. Under the "openai" tag,
+    langchain-core's OpenAI block translator ignores `reasoning_content`, so
+    the reasoning would never become a v3 `reasoning` content block.
     """
 
     def _convert_chunk_to_generation_chunk(
@@ -28,8 +32,12 @@ class ChatZenova(ChatOpenAI):
         choices = chunk.get("choices") or []
         delta = (choices[0].get("delta") or {}) if choices else {}
         reasoning = delta.get("reasoning") or delta.get("reasoning_content")
-        if generation_chunk is not None and reasoning:
+        if generation_chunk is None:
+            return None
+        if reasoning:
             generation_chunk.message.additional_kwargs["reasoning_content"] = reasoning
+        if "model_provider" in generation_chunk.message.response_metadata:
+            generation_chunk.message.response_metadata["model_provider"] = "zenova"
         return generation_chunk
 
 

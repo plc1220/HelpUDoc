@@ -38,6 +38,7 @@ from helpudoc_agent.interrupt_payloads import (
     normalize_interrupt_payload_value,
     strip_interrupt_payload_marker,
 )
+from helpudoc_agent.api.stream_reasoning import reasoning_delta_text
 from helpudoc_agent.langfuse_callbacks import (
     emit_langfuse_trace_payload,
     langfuse_langchain_callbacks,
@@ -1655,6 +1656,11 @@ def register_chat_routes(
             if method == "content-block-start":
                 handler._v3_text_blocks[block_key] = ""
                 return False
+            if method == "content-block-delta":
+                thought = reasoning_delta_text(_content_block_payload(event))
+                if thought:
+                    await handler._emit({"type": "thought", "content": thought})
+                    return False
             text = _content_block_text(event)
             text = strip_interrupt_payload_marker(text)
             if method == "content-block-delta":
