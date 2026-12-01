@@ -101,10 +101,15 @@ import {
 } from '../../services/conversationApi';
 import { listAccessibleKnowledge } from '../../services/knowledgeApi';
 import { fetchKnowledgeBaseCatalog, type KnowledgeBaseSummary } from '../../services/knowledgeBaseApi';
+import {
+  DEFAULT_PERSONA_NAME,
+  DEFAULT_PERSONAS,
+  LANDING_PERSONA_ORDER,
+  normalizePersonaName,
+} from './utils/personas';
 import type {
   Workspace,
   File as WorkspaceFile,
-  AgentPersona,
   ConversationSummary,
   ConversationMessage,
   ToolEvent,
@@ -318,25 +323,6 @@ const getUploadRelativePath = (file: File) => {
   return normalizeFilePath(relativePath).replace(/^\/+/, '');
 };
 
-const DEFAULT_PERSONA_NAME = 'fast';
-const DEFAULT_PERSONAS: AgentPersona[] = [
-  {
-    name: 'fast',
-    displayName: 'Fast',
-    description: 'Gemini 3.5 Flash',
-  },
-  {
-    name: 'lite',
-    displayName: 'Lite',
-    description: 'Gemini Flash Lite (latest)',
-  },
-  {
-    name: 'pro',
-    displayName: 'Pro',
-    description: 'Gemini 3 Pro (Preview)',
-  },
-];
-const LANDING_PERSONA_ORDER = ['lite', 'fast', 'pro'];
 type WorkspaceFileDialogState =
   | { kind: 'create-folder'; value: string; busy: boolean; error?: string }
   | { kind: 'rename-folder'; folder: { path: string; name: string; fileCount: number }; value: string; busy: boolean; error?: string }
@@ -345,19 +331,6 @@ type WorkspaceFileDialogState =
   | { kind: 'delete-folder'; folder: { path: string; fileCount: number }; busy: boolean; error?: string }
   | { kind: 'bulk-delete'; fileIds: string[]; fileCount: number; busy: boolean; error?: string };
 
-const normalizePersonaName = (name: string): string => {
-  const normalized = String(name || '').trim().toLowerCase();
-  if (!normalized || normalized === 'general-assistant') {
-    return DEFAULT_PERSONA_NAME;
-  }
-  if (normalized === 'pro') {
-    return 'pro';
-  }
-  if (normalized === 'lite') {
-    return 'lite';
-  }
-  return 'fast';
-};
 const STREAM_DEBUG_ENABLED = vitePublicEnv.debugStream;
 
 const editorLoadingFallback = (

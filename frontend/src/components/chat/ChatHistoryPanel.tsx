@@ -1,6 +1,7 @@
 import { Loader2, Trash, X } from 'lucide-react';
 
 import type { AgentPersona, ConversationSummary } from '../../types';
+import { normalizePersonaName } from '../../features/workspace/utils/personas';
 
 type ConversationStreamingMap = Record<string, boolean>;
 
@@ -8,14 +9,6 @@ type ConversationAttentionState = {
   status: 'running' | 'awaiting_approval' | 'completed' | 'failed' | 'cancelled';
   label?: string;
   updatedAt: string;
-};
-
-const normalizePersonaName = (name: string): string => {
-  const normalized = String(name || '').trim().toLowerCase();
-  if (!normalized || normalized === 'general-assistant') {
-    return 'fast';
-  }
-  return normalized === 'pro' ? 'pro' : 'fast';
 };
 
 export default function ChatHistoryPanel({

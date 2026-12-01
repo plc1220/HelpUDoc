@@ -398,7 +398,14 @@ def register_chat_routes(
                 {
                     "name": "pro",
                     "displayName": "Pro",
-                    "description": "General assistant optimized for quality (Gemini Pro).",
+                    "description": "General assistant optimized for quality (Gemini Flash, high thinking).",
+                    "tools": tool_names,
+                    "subagents": [],
+                },
+                {
+                    "name": "qwen-3.8",
+                    "displayName": "Qwen 3.8",
+                    "description": "General assistant on Qwen3.8 27B via the Zenova gateway.",
                     "tools": tool_names,
                     "subagents": [],
                 },
