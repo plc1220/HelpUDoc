@@ -585,6 +585,14 @@ spec:
                 secretKeyRef:
                   name: helpudoc-secrets
                   key: GEMINI_API_KEY
+            # Zenova (Zentrix) gateway key for the qwen-3.8 persona. The gateway
+            # URL is zenova.base_url in runtime.yaml.
+            - name: ZENOVA_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: helpudoc-secrets
+                  key: ZENOVA_API_KEY
+                  optional: true
             - name: AGENT_JWT_SECRET
               valueFrom:
                 secretKeyRef:
