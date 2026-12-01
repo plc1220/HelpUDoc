@@ -37,6 +37,30 @@ def run_skill_python_script(code: str) -> str:
     return PY_ERROR
 
 
+@tool("run_skill_python_script")
+def scoped_python(
+    inline_code: str | None = None,
+    script_name: str | None = None,
+    timeout_seconds: int | None = None,
+) -> str:
+    """Run inline Python or a declared script."""
+    if script_name:
+        RAN.append(("declared", script_name))
+        if script_name == "broken":
+            return json.dumps({"status": "error", "errorCode": "SKILL_SANDBOX_EXECUTION_FAILED"})
+        return "SKILL_SANDBOX_RUN_COMPLETED"
+    RAN.append(("inline", inline_code))
+    if timeout_seconds == 0:
+        return json.dumps({"status": "error", "errorCode": "SKILL_SANDBOX_REQUEST_INVALID"})
+    if inline_code == "bad-path":
+        return json.dumps({
+            "status": "error",
+            "errorCode": "INLINE_INPUT_PATH_HINT",
+            "message": "INLINE_INPUT_PATH_HINT: Open the file by its relative path.\n\nFileNotFoundError",
+        })
+    return "SKILL_SANDBOX_INLINE_RUN_COMPLETED" if inline_code == "ok" else PY_ERROR
+
+
 @tool
 def read_page(n: int) -> str:
     """Read."""
@@ -115,6 +139,56 @@ def test_a_model_that_heeds_the_note_carries_on_with_other_tools():
         _call("read_page", {"n": 3}, 2), AIMessage("ANSWER"),
     )
     assert out["messages"][-1].content == "ANSWER" and ("read", 3) in RAN and blocked
+
+
+@pytest.mark.parametrize("sync", [False, True])
+def test_inline_failures_leave_the_declared_fallback_available(sync):
+    inline_calls = [_call("run_skill_python_script", {"inline_code": f"bad{n}"}, n) for n in range(4)]
+    out, model, _ = _run(
+        *inline_calls, _call("run_skill_python_script", {"script_name": "fallback"}, 4), AIMessage("ANSWER"),
+        tools=(scoped_python,), sync=sync,
+    )
+    assert out["messages"][-1].content == "ANSWER"
+    assert RAN == [("inline", "bad0"), ("inline", "bad1"), ("declared", "fallback")]
+    assert model.log[4][0], "the model needs tools to try the declared script"
+
+
+def test_failures_from_parallel_python_modes_do_not_combine_into_one_limit():
+    parallel = AIMessage("", tool_calls=[
+        {"name": "run_skill_python_script", "args": {"inline_code": "bad"}, "id": "inline"},
+        {"name": "run_skill_python_script", "args": {"script_name": "broken"}, "id": "declared"},
+    ])
+    out, _, _ = _run(
+        parallel, _call("run_skill_python_script", {"inline_code": "ok"}, 1), AIMessage("ANSWER"),
+        tools=(scoped_python,),
+    )
+    assert out["messages"][-1].content == "ANSWER"
+    assert ("inline", "ok") in RAN
+
+
+def test_repeated_failure_in_the_only_declared_mode_leads_to_a_final_answer():
+    @tool("run_skill_python_script")
+    def declared_only(script_name: str) -> str:
+        """Run a declared Python script."""
+        RAN.append(("declared", script_name))
+        return json.dumps({"status": "error", "errorCode": "SKILL_SANDBOX_EXECUTION_FAILED"})
+
+    calls = [_call("run_skill_python_script", {"script_name": "broken"}, n) for n in range(4)]
+    out, model, _ = _run(*calls, AIMessage("ANSWER"), tools=(declared_only,))
+    assert RAN == [("declared", "broken")] * 2
+    assert out["messages"][-1].content == "ANSWER"
+    assert not model.log[-1][0], "no execution mode remains, so the model must answer"
+
+
+@pytest.mark.parametrize("invalid", [{"inline_code": "ok", "timeout_seconds": 0}, {"inline_code": "bad-path"}])
+def test_correctable_python_arguments_do_not_disable_the_mode(invalid):
+    calls = [_call("run_skill_python_script", invalid, n) for n in range(2)]
+    out, _, _ = _run(
+        *calls, _call("run_skill_python_script", {"inline_code": "ok"}, 2), AIMessage("ANSWER"),
+        tools=(scoped_python,),
+    )
+    assert out["messages"][-1].content == "ANSWER"
+    assert out["messages"][-2].content == "SKILL_SANDBOX_INLINE_RUN_COMPLETED"
 
 
 def test_one_python_failure_then_success_does_not_switch_it_off():

@@ -16,7 +16,7 @@ from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import ToolMessage
 from langgraph.errors import GraphBubbleUp
 
-from helpudoc_agent.run_work import tool_blocked
+from helpudoc_agent.run_work import PYTHON_MODES, PYTHON_TOOL, python_tool_scope, tool_blocked
 
 logger = logging.getLogger(__name__)
 
@@ -30,14 +30,23 @@ def tool_error_message(name: str, call_id: str, code: str, message: str) -> Tool
 
 def _blocked(request: Any) -> ToolMessage | None:
     name = str(request.tool_call.get("name") or "")
-    if not tool_blocked(name):
+    scope = python_tool_scope(request.tool_call.get("args") or {}) if name == PYTHON_TOOL else None
+    if not tool_blocked(name, scope):
         return None
+    if scope is None:
+        detail = (
+            f"{name} is not available for the rest of this request because it kept failing. Do not call it again."
+        )
+    else:
+        detail = (
+            f"{PYTHON_MODES[scope]} is unavailable for the rest of this request because it kept failing. "
+            f"Do not call {name} with {scope} again. Try another execution mode if available."
+        )
     return tool_error_message(
         name,
         request.tool_call.get("id") or "",
         "TOOL_STOPPED_FOR_THIS_REQUEST",
-        f"{name} is not available for the rest of this request because it kept failing. "
-        "Do not call it again. Answer from what you have, or say what is missing.",
+        f"{detail} Use what you have, or say what is missing.",
     )
 
 

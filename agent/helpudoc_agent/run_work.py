@@ -6,6 +6,9 @@ from typing import Any, Optional
 
 _RUN_WORK: ContextVar[Optional[dict]] = ContextVar("helpudoc_run_work", default=None)
 
+PYTHON_TOOL = "run_skill_python_script"
+PYTHON_MODES = {"inline_code": "Inline Python", "script_name": "Declared Python script execution"}
+
 PARTIAL_NOTE = (
     "\n\n---\n*Lumo reached its work limit for this request, so this answer may be incomplete. "
     "Reply \"continue\" to carry on from here.*"
@@ -43,13 +46,20 @@ def stopped_at_the_limit() -> bool:
     return bool(work and work["stopped"])
 
 
-def block_tool(name: str) -> None:
-    """Stop a tool for the rest of this run, for example Python after it keeps failing."""
+def python_tool_scope(args: dict[str, Any]) -> str | None:
+    """Choose the execution mode only when the call supplies exactly one."""
+    modes = [mode for mode in PYTHON_MODES if isinstance(args.get(mode), str) and args[mode].strip()]
+    return modes[0] if len(modes) == 1 else None
+
+
+def block_tool(name: str, scope: str | None = None) -> None:
+    """Stop a tool or one of its execution modes for the rest of this run."""
     work = _RUN_WORK.get()
     if work is not None:
-        work.setdefault("blocked", set()).add(name)
+        work.setdefault("blocked", set()).add((name, scope))
 
 
-def tool_blocked(name: str) -> bool:
+def tool_blocked(name: str, scope: str | None = None) -> bool:
     work = _RUN_WORK.get()
-    return bool(work and name in work.get("blocked", ()))
+    blocked = work.get("blocked", ()) if work else ()
+    return (name, None) in blocked or (name, scope) in blocked
