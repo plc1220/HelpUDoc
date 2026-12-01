@@ -31,6 +31,7 @@ from langchain.agents.middleware.summarization import SummarizationMiddleware
 from langgraph.checkpoint.memory import MemorySaver
 from ..configuration import Settings
 from ..gemini_chat import create_chat_google_generative_ai
+from ..zenova_chat import create_zenova_chat_model
 from ..state import WorkspaceState, AgentRuntimeState
 from ..tools_and_schemas import ToolFactory
 from ..skills_registry import (
@@ -50,6 +51,7 @@ from ..slide_style_preview import preview_tool_error
 from ..memory_store import UserScopedStoreBackend
 
 logger = logging.getLogger(__name__)
+ZENOVA_MODES = frozenset({"qwen-3.8", "qwen-image"})
 
 GENERAL_SYSTEM_PROMPT = (
     "You are a general assistant. Use skills for specialized tasks. "
@@ -369,6 +371,8 @@ class AgentRegistry:
 
     def _resolve_mode(self, agent_name: str) -> str:
         name = (agent_name or "").strip().lower()
+        if name in ZENOVA_MODES:
+            return name
         if name.endswith(":pro") or name.endswith("-pro"):
             return "pro"
         if name.endswith(":lite") or name.endswith("-lite"):
@@ -389,9 +393,11 @@ class AgentRegistry:
         *,
         thinking_level: str | None = None,
         max_output_tokens: int | None = None,
+        provider: str = "gemini",
     ):
         cache_key = json.dumps(
             {
+                "provider": provider,
                 "model": model_name,
                 "thinking_level": thinking_level,
                 "max_output_tokens": max_output_tokens,
@@ -400,6 +406,12 @@ class AgentRegistry:
         )
         model = self._models.get(cache_key)
         if model is not None:
+            return model
+        if provider == "zenova":
+            if self.settings.zenova is None:
+                raise ValueError("The zenova block is missing from runtime.yaml")
+            model = create_zenova_chat_model(self.settings.zenova)
+            self._models[cache_key] = model
             return model
         cfg = self.settings.model
         model = create_chat_google_generative_ai(
@@ -601,7 +613,7 @@ class AgentRegistry:
         if not builder_mode:
             await mcp_manager.initialize(
                 candidate_server_names=candidate_mcp_servers,
-                preflight_gemini=self.settings.model.provider == "gemini",
+                preflight_gemini=self.settings.model.provider == "gemini" and mode != "qwen-3.8",
             )
         preferred_server = workspace_state.context.get("preferred_mcp_server")
         normalized_preferred = str(preferred_server).strip() if isinstance(preferred_server, str) else ""
@@ -649,6 +661,7 @@ class AgentRegistry:
             model_name,
             thinking_level=thinking_level,
             max_output_tokens=max_output_tokens,
+            provider="zenova" if mode == "qwen-3.8" else "gemini",
         )
         interrupt_on = dict(self.settings.backend.interrupt_on or {})
         # request_plan_approval uses HelpUDoc's explicit interrupt tool so it can
