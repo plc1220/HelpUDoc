@@ -14,6 +14,11 @@ model:
   project: my-rd-coe-demo-gen-ai
   location: global
   use_vertex_ai: true
+zenova:
+  base_url: http://10.3.100.103:30880/v1  # ZENOVA_BASE_URL overrides; ZENOVA_API_KEY comes from env
+  chat_model: Inferact/Qwen3.8-27B-NVFP4-rqiz
+  chat_max_output_tokens: 16384
+  image_model: null  # set once qwen-image is deployed on Zenova
 backend:
   workspace_root: backend/workspaces
   virtual_mode: true
