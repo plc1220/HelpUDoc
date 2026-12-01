@@ -3181,7 +3181,7 @@ def register_chat_routes(
 
     @app.post("/agents/{agent_name}/workspace/{workspace_id}/chat/stream")
     async def chat_stream(agent_name: str, workspace_id: str, chat_request: ChatRequest, request: Request):
-        if registry._resolve_mode(agent_name) == "glm-image":
+        if registry._resolve_mode(agent_name) == "qwen-image":
             # Image-only mode: no agent graph or tool guards, so check the agent JWT
             # the way routes/documents.py does before writing into the workspace.
             image_context = require_internal_user_context(request, agent_jwt_secret=agent_jwt_secret)

@@ -24,8 +24,8 @@ export const DEFAULT_PERSONAS: AgentPersona[] = [
     description: 'Qwen3.8 27B on Zenova',
   },
   {
-    name: 'glm-image',
-    displayName: 'GLM Image',
+    name: 'qwen-image',
+    displayName: 'Qwen Image',
     description: 'Image generation on Zenova',
   },
 ];

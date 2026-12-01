@@ -18,7 +18,7 @@ zenova:
   base_url: http://10.3.100.103:30880/v1  # ZENOVA_BASE_URL overrides; ZENOVA_API_KEY comes from env
   chat_model: Inferact/Qwen3.8-27B-NVFP4-rqiz
   chat_max_output_tokens: 16384
-  image_model: zai-org/GLM-Image-6o7b
+  image_model: Qwen/Qwen-Image-2.1-3wrr
 backend:
   workspace_root: backend/workspaces
   virtual_mode: true

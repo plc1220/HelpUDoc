@@ -51,7 +51,7 @@ from ..slide_style_preview import preview_tool_error
 from ..memory_store import UserScopedStoreBackend
 
 logger = logging.getLogger(__name__)
-ZENOVA_MODES = frozenset({"qwen-3.8", "glm-image"})
+ZENOVA_MODES = frozenset({"qwen-3.8", "qwen-image"})
 
 GENERAL_SYSTEM_PROMPT = (
     "You are a general assistant. Use skills for specialized tasks. "

@@ -22,7 +22,7 @@ def test_image_is_saved_and_stream_ends_done(tmp_path) -> None:
 
     config = ZenovaConfig(
         base_url="http://gateway.test/v1",
-        image_model="zai-org/GLM-Image-6o7b",
+        image_model="Qwen/Qwen-Image-2.1-3wrr",
         api_key="test-key",
     )
 
@@ -32,7 +32,7 @@ def test_image_is_saved_and_stream_ends_done(tmp_path) -> None:
 
     events = asyncio.run(collect())
 
-    assert requests[0]["model"] == "zai-org/GLM-Image-6o7b"
+    assert requests[0]["model"] == "Qwen/Qwen-Image-2.1-3wrr"
     assert requests[0]["prompt"] == "a red bicycle"
     saved = list(tmp_path.glob("*.png"))
     assert len(saved) == 1

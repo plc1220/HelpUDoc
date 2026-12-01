@@ -20,7 +20,7 @@ from .configuration import ZenovaConfig
 
 logger = logging.getLogger(__name__)
 
-# One 1024x1024 image took 66 s in the 2026-12-01 probe.
+# A 1024x1024 Qwen-Image took 13 s in the 2026-12-01 probe; 180 s leaves headroom.
 IMAGE_TIMEOUT_SECONDS = 180.0
 KEEPALIVE_SECONDS = 15.0
 
@@ -70,7 +70,7 @@ async def stream_zenova_image(
         task.cancel()  # no-op once finished; stops the request if the client disconnects
 
     workspace_root.mkdir(parents=True, exist_ok=True)
-    filename = f"glm-image-{uuid4().hex[:8]}.png"
+    filename = f"qwen-image-{uuid4().hex[:8]}.png"
     (workspace_root / filename).write_bytes(image_bytes)
     yield _workspace_files_changed_event(workspace_id, [{"path": filename}])
     yield {"type": "token", "content": f"Generated `{filename}`.", "role": "assistant"}
