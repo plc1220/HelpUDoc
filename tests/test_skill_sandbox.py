@@ -814,10 +814,47 @@ def test_inline_inputs_accept_the_file_tools_root_form() -> None:
 
 def test_inline_missing_file_hint_names_the_staged_path() -> None:
     error = "Sandbox job 'j' failed.\nSTDERR:\nFileNotFoundError: [Errno 2] No such file or directory: '/Monthly Report.xlsx'"
-    hint = inline_missing_file_hint(error, ["Monthly Report.xlsx"])
+    hint = inline_missing_file_hint(error, {"Monthly Report.xlsx": "Monthly Report.xlsx"})
     assert "Open 'Monthly Report.xlsx'" in hint
-    assert "was not staged" in inline_missing_file_hint(error, ["other.csv"])
-    assert inline_missing_file_hint("Sandbox job 'j' failed.\nSTDERR:\nValueError: bad", ["a.csv"]) == ""
+    assert "was not staged" in inline_missing_file_hint(error, {"other.csv": "other.csv"})
+    assert inline_missing_file_hint("Sandbox job 'j' failed.\nSTDERR:\nValueError: bad", {"a.csv": "a.csv"}) == ""
+
+
+@pytest.mark.parametrize(
+    ("output_paths", "staged_path"),
+    [([], "Monthly.csv"), (["reports/Monthly.csv"], "reports/Monthly.csv")],
+)
+def test_inline_pvc_hint_matches_where_nested_input_was_staged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, output_paths: list[str], staged_path: str,
+) -> None:
+    _enable_inline(monkeypatch)
+    skills_root, workspace = _inline_workspace(tmp_path)
+    nested_input = workspace.root_path / "reports" / "Monthly.csv"
+    nested_input.parent.mkdir(parents=True)
+    nested_input.write_text("month,total", encoding="utf-8")
+
+    class FailedBatch(FakeInlineBatchApi):
+        def read_namespaced_job_status(self, *, name: str, namespace: str):
+            return SimpleNamespace(status=SimpleNamespace(succeeded=0, failed=1))
+
+    class MissingFileLogs(FakeCoreApi):
+        def read_namespaced_pod_log(self, **kwargs) -> str:
+            return "FileNotFoundError: [Errno 2] No such file or directory: '/reports/Monthly.csv'"
+
+    def check_staged_file(run_dir: Path) -> None:
+        assert (run_dir / staged_path).read_text(encoding="utf-8") == "month,total"
+
+    with pytest.raises(SandboxExecutionError, match=f"Open '{staged_path}'"):
+        run_inline_python_in_kubernetes(
+            skills_root=skills_root,
+            workspace_state=workspace,
+            inline_code="open('/reports/Monthly.csv')",
+            input_paths=["/reports/Monthly.csv"],
+            output_paths=output_paths,
+            batch_api=FailedBatch(workspace, on_create=check_staged_file),
+            core_api=MissingFileLogs(),
+            sandbox_config=_sandbox_config(),
+        )
 
 
 @pytest.mark.parametrize(
@@ -1519,7 +1556,35 @@ def test_inline_tool_advertises_inline_arguments_only_on_enabled_kubernetes_back
 
     assert "inline_code" in tool_obj.args
     assert "output_paths" in tool_obj.args
+    assert "read_only" in tool_obj.args
     assert "timeout_seconds" in tool_obj.args
+
+
+def test_inline_tool_read_only_discards_scratch_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agent.helpudoc_agent.tools.workspace.builtins import skills
+
+    _enable_inline(monkeypatch)
+    monkeypatch.setenv("HELPUDOC_SANDBOX_BACKEND", "kubernetes")
+    skills_root, workspace = _inline_workspace(tmp_path)
+    batch = FakeInlineBatchApi(workspace, writes={"scratch.csv": "temporary"})
+
+    def run_inline(**kwargs):
+        assert kwargs["read_only"] is True
+        return run_inline_python_in_kubernetes(
+            **kwargs, batch_api=batch, core_api=FakeCoreApi(), sandbox_config=_sandbox_config()
+        )
+
+    monkeypatch.setattr(skills, "run_inline_skill_python", run_inline)
+    settings = SimpleNamespace(backend=SimpleNamespace(skills_root=skills_root, plugins_root=None))
+    tool_obj = skills.build_run_skill_python_script_tool(settings, workspace)
+    response = tool_obj.invoke({"inline_code": "print('analysis')", "read_only": True})
+
+    assert "hello from sandbox" in response
+    assert not (workspace.root_path / "scratch.csv").exists()
+    invalid = tool_obj.invoke({"inline_code": "print('analysis')", "read_only": True, "output_paths": ["out.txt"]})
+    assert json.loads(invalid)["errorCode"] == "SKILL_SANDBOX_REQUEST_INVALID"
 
 
 def test_inline_tool_rejects_both_and_neither_modes(

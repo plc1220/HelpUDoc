@@ -56,6 +56,7 @@ jobs:
               - 'tests/test_mcp_binding.py'
               - 'tests/test_tool_factory.py'
               - 'tests/test_skill_sandbox.py'
+              - 'tests/test_inline_object_sandbox.py'
               - 'tests/office/**'
               - 'infra/env/**'
               - 'env/**'
@@ -170,6 +171,7 @@ jobs:
             tests/test_mcp_binding.py \
             tests/test_tool_factory.py \
             tests/test_skill_sandbox.py \
+            tests/test_inline_object_sandbox.py \
             agent/tests/test_document_quick_edit.py \
             agent/tests/test_office_preview.py \
             agent/tests/test_team_thread_history_tool.py \

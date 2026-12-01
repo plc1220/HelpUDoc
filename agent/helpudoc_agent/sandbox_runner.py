@@ -18,7 +18,7 @@ import tarfile
 import tempfile
 import threading
 import time
-from typing import Any, Iterable, Iterator, List, Sequence
+from typing import Any, Iterable, Iterator, List, Mapping, Sequence
 from uuid import uuid4
 
 from .config.env import load_sandbox_k8s_env
@@ -836,8 +836,6 @@ def _normalize_inline_outputs(
     *,
     workspace_available: bool = False,
 ) -> List[Path]:
-    # No outputs is allowed: read-only analysis returns its result on stdout. In pvc mode only
-    # listed paths are ever published, so an empty list publishes nothing.
     raw_items = [str(item) for item in (output_paths or [])]
     if len(raw_items) > INLINE_MAX_OUTPUT_FILES:
         raise SandboxExecutionError(
@@ -896,26 +894,26 @@ def _normalize_inline_inputs(
 _MISSING_FILE_RE = re.compile(r"No such file or directory: '([^']+)'")
 
 
-def inline_missing_file_hint(error_text: str, staged_inputs: Iterable[str]) -> str:
-    """A precise next step when inline code opened a path that is not where inputs are staged.
-
-    Models copy the "/name" form the file tools show into their code. Inputs are staged in the
-    working directory, so "/name" does not exist there. The generic FileNotFoundError led to
-    repeated identical failures; naming the right path lets the next attempt succeed.
-    """
+def inline_missing_file_hint(error_text: str, staged_inputs: Mapping[str, str]) -> str:
+    """Recommend the path that PVC staging put in the sandbox working directory."""
     match = _MISSING_FILE_RE.search(error_text or "")
     if not match:
         return ""
     missing = match.group(1)
-    staged = {Path(item).as_posix(): item for item in staged_inputs}
-    staged.update({Path(item).name: item for item in staged_inputs})
-    candidate = missing.lstrip("/")
-    for key in (candidate, Path(candidate).name):
-        if key in staged:
-            return (
-                f"INLINE_INPUT_PATH_HINT: '{missing}' is staged in the working directory. Open "
-                f"'{key}' (a relative path), not '{missing}'."
-            )
+    candidate = Path(missing.removeprefix("/workspace/").lstrip("/"))
+    staged = staged_inputs.get(candidate.as_posix())
+    if staged is None and len(candidate.parts) == 1:
+        matches = {path for original, path in staged_inputs.items() if Path(original).name == candidate.name}
+        if len(matches) > 1:
+            return ""
+        staged = next(iter(matches), None)
+    if staged is not None:
+        if not Path(missing).is_absolute() and Path(missing).as_posix() == staged:
+            return ""
+        return (
+            f"INLINE_INPUT_PATH_HINT: '{missing}' is staged in the working directory. Open "
+            f"'{staged}' as a relative path."
+        )
     return (
         f"INLINE_INPUT_PATH_HINT: '{missing}' was not staged. Add the workspace file to "
         "input_paths and open it by its relative name in the working directory."
@@ -944,7 +942,7 @@ def _stage_inline_run(
     inline_code: str,
     input_paths: Sequence[str],
     output_paths: Sequence[Path],
-) -> tuple[str, Path, str]:
+) -> tuple[str, Path, str, dict[str, str]]:
     source = str(inline_code or "")
     if not source.strip():
         raise SandboxExecutionError("inline_code cannot be empty.")
@@ -958,6 +956,7 @@ def _stage_inline_run(
 
     output_keys = {item.as_posix() for item in output_paths}
     staged_sources: list[tuple[Path, Path, bool]] = []
+    staged_inputs: dict[str, str] = {}
     copied_names: set[str] = set()
     for raw_input in input_paths:
         source_file = _safe_workspace_path(workspace_state.root_path, raw_input)
@@ -968,6 +967,7 @@ def _stage_inline_run(
         if key in copied_names:
             raise SandboxExecutionError(f"Input staging path collision is not allowed: {key}")
         copied_names.add(key)
+        staged_inputs[input_rel.as_posix()] = key
         staged_sources.append((source_file, staged_rel, in_place))
 
     run_id = f"{INLINE_RUN_ID_PREFIX}{uuid4().hex}"
@@ -1000,7 +1000,7 @@ def _stage_inline_run(
         _remove_inline_run_dir(run_dir)
         raise
 
-    return run_id, run_dir, source_sha256
+    return run_id, run_dir, source_sha256, staged_inputs
 
 
 def _assert_no_symlink_components(run_dir: Path, relative: Path) -> None:
@@ -1802,6 +1802,7 @@ def _run_inline_python_via_object_store(
     inline_code: str,
     input_paths: Sequence[str],
     output_paths: Sequence[Path],
+    read_only: bool,
     timeout_seconds: int,
     global_ceiling: int,
     batch_api: Any,
@@ -1827,11 +1828,14 @@ def _run_inline_python_via_object_store(
             input_bundle = temporary / "input.tar"
             result_bundle = temporary / "result.tar"
             extracted_result = temporary / "result"
+            # The existing supervisor excludes its control directory from the workspace delta.
+            # Selecting only that directory keeps scratch changes out of the result bundle.
+            publication_filter = [Path(CONTROL_DIR_NAME)] if read_only else output_paths
             source_sha256, baseline = _create_inline_input_bundle(
                 workspace_state=workspace_state,
                 inline_code=inline_code,
                 input_paths=input_paths,
-                output_paths=output_paths,
+                output_paths=publication_filter,
                 run_id=run_id,
                 destination=input_bundle,
                 timeout_seconds=timeout_seconds,
@@ -1901,14 +1905,16 @@ def _run_inline_python_via_object_store(
                 result_bundle,
                 extracted_result,
             )
-            outputs, deleted = _publish_inline_workspace_delta(
-                workspace_state=workspace_state,
-                manifest=result_manifest,
-                extracted_files=extracted_files,
-                baseline=baseline,
-                run_id=run_id,
-                source_sha256=source_sha256,
-            )
+            outputs, deleted = [], []
+            if not read_only:
+                outputs, deleted = _publish_inline_workspace_delta(
+                    workspace_state=workspace_state,
+                    manifest=result_manifest,
+                    extracted_files=extracted_files,
+                    baseline=baseline,
+                    run_id=run_id,
+                    source_sha256=source_sha256,
+                )
             return SandboxRunResult(
                 run_id=run_id,
                 job_name=job_name,
@@ -1935,6 +1941,7 @@ def run_inline_python_in_kubernetes(
     inline_code: str,
     input_paths: Iterable[str] | None = None,
     output_paths: Iterable[str] | None = None,
+    read_only: bool = False,
     timeout_seconds: int | None = None,
     batch_api: Any | None = None,
     core_api: Any | None = None,
@@ -1958,6 +1965,8 @@ def run_inline_python_in_kubernetes(
         output_paths,
         workspace_available=workspace_available,
     )
+    if read_only and normalized_outputs:
+        raise SandboxExecutionError("SKILL_SANDBOX_REQUEST_INVALID: read_only requires empty output_paths.")
     effective_timeout = _resolve_inline_timeout(timeout_seconds)
     global_ceiling = inline_global_job_ceiling()
 
@@ -1971,6 +1980,7 @@ def run_inline_python_in_kubernetes(
             inline_code=inline_code,
             input_paths=normalized_inputs,
             output_paths=normalized_outputs,
+            read_only=read_only,
             timeout_seconds=effective_timeout,
             global_ceiling=global_ceiling,
             batch_api=batch_api,
@@ -1980,7 +1990,7 @@ def run_inline_python_in_kubernetes(
         )
 
     cleanup_stale_inline_run_dirs(workspace_state)
-    run_id, run_dir, source_sha256 = _stage_inline_run(
+    run_id, run_dir, source_sha256, staged_inputs = _stage_inline_run(
         workspace_state=workspace_state,
         inline_code=inline_code,
         input_paths=normalized_inputs,
@@ -2019,9 +2029,9 @@ def run_inline_python_in_kubernetes(
                         max_stderr_bytes=INLINE_MAX_STDERR_BYTES,
                     )
                 except SandboxExecutionError as exc:
-                    hint = inline_missing_file_hint(str(exc), normalized_inputs)
+                    hint = inline_missing_file_hint(str(exc), staged_inputs)
                     if hint:
-                        raise SandboxExecutionError(f"{exc}\n{hint}") from exc
+                        raise SandboxExecutionError(f"{hint}\n\n{exc}") from exc
                     raise
             finally:
                 try:
@@ -2056,6 +2066,7 @@ def run_inline_python(
     inline_code: str,
     input_paths: Iterable[str] | None = None,
     output_paths: Iterable[str] | None = None,
+    read_only: bool = False,
     timeout_seconds: int | None = None,
 ) -> SandboxRunResult:
     if not inline_sandbox_enabled():
@@ -2075,6 +2086,7 @@ def run_inline_python(
         inline_code=inline_code,
         input_paths=input_paths or [],
         output_paths=output_paths or [],
+        read_only=read_only,
         timeout_seconds=timeout_seconds,
     )
 
@@ -2089,6 +2101,7 @@ def run_skill_python_script(
     args: Iterable[str] | None = None,
     inline_code: str | None = None,
     output_paths: Iterable[str] | None = None,
+    read_only: bool = False,
     timeout_seconds: int | None = None,
 ) -> SandboxRunResult:
     has_script = bool(str(script_name or "").strip())
@@ -2109,9 +2122,12 @@ def run_skill_python_script(
             inline_code=str(inline_code),
             input_paths=input_paths or [],
             output_paths=output_paths or [],
+            read_only=read_only,
             timeout_seconds=timeout_seconds,
         )
 
+    if read_only:
+        raise SandboxExecutionError("read_only is only supported for inline_code runs.")
     if list(output_paths or []):
         raise SandboxExecutionError(
             "output_paths is only supported for inline_code runs; declared scripts publish their "
