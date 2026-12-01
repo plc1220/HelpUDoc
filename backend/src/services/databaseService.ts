@@ -1,3 +1,4 @@
+import { ensureMeetingSchema } from './meetingRecordingService';
 import knex, { Knex } from 'knex';
 import { ensureCalendarSchema } from './calendarSchema';
 import { ensureCalendarReviewFollowUpSchema } from './calendarReviewFollowUpService';
@@ -41,6 +42,7 @@ export class DatabaseService {
     await this.createMcpConnectionGrantsTable();
     await this.createFilesTable();
     await this.createFileVersionsTable();
+    await ensureMeetingSchema(this.db);
     await this.createFileAuditEventsTable();
     await this.createFilePublicationsTable();
     await this.createFilePublicationDeliveriesTable();
@@ -570,11 +572,11 @@ export class DatabaseService {
         table.index(['workspaceId', 'createdAt'], 'file_versions_workspace_created_idx');
         table.index(['fileId', 'createdAt'], 'file_versions_file_created_idx');
       });
-      await this.db.raw(
-        'CREATE UNIQUE INDEX file_versions_operation_idx ON "file_versions" ("workspaceId", "operationId") WHERE "operationId" IS NOT NULL',
-      );
       console.log('Created "file_versions" table.');
     }
+    await this.db.raw(
+      'CREATE UNIQUE INDEX IF NOT EXISTS file_versions_operation_idx ON "file_versions" ("workspaceId", "operationId") WHERE "operationId" IS NOT NULL',
+    );
   }
 
   private async createFileAuditEventsTable(): Promise<void> {

@@ -1,0 +1,212 @@
+.meeting-transcript-panel {
+  block-size: 100%;
+  min-inline-size: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--surface);
+  color: var(--text-primary);
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+
+.meeting-transcript-panel__layout {
+  display: grid;
+  gap: 1.5rem;
+  max-inline-size: 42rem;
+  margin-inline: auto;
+  padding: clamp(1rem, 4vw, 2rem);
+}
+
+.meeting-transcript-panel__header,
+.meeting-transcript-panel__actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.meeting-transcript-panel__header {
+  align-items: flex-start;
+  justify-content: space-between;
+}
+
+.meeting-transcript-panel__header h1 {
+  margin: 0;
+  color: var(--heading);
+  font-size: clamp(1.25rem, 4vw, 1.625rem);
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  line-height: 1.3;
+}
+
+.meeting-transcript-panel h2 {
+  margin: 0;
+  color: var(--heading);
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.meeting-transcript-panel p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.meeting-transcript-panel__header p {
+  margin-block-start: 0.375rem;
+}
+
+.meeting-transcript-panel__box,
+.meeting-transcript-panel__form {
+  display: grid;
+  min-inline-size: 0;
+  gap: 1rem;
+}
+
+.meeting-transcript-panel__box {
+  padding: clamp(0.875rem, 3vw, 1.25rem);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-element, 0.75rem);
+  background: var(--surface-subtle);
+}
+
+.meeting-transcript-panel__source {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.meeting-transcript-panel__source + .meeting-transcript-panel__source {
+  padding-block-start: 0.875rem;
+  border-block-start: 1px solid var(--border-color);
+}
+
+.meeting-transcript-panel__source-details {
+  display: grid;
+  flex: 1 1 12rem;
+  min-inline-size: 0;
+  gap: 0.25rem;
+}
+
+.meeting-transcript-panel__label {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--heading);
+  font-weight: 600;
+}
+
+.meeting-transcript-panel__actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.meeting-transcript-panel__notice {
+  padding: 0.625rem 0.75rem;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-element, 0.5rem);
+  background: var(--accent-soft);
+  color: var(--text-primary);
+}
+
+.meeting-transcript-panel__timer {
+  color: var(--heading);
+  font-size: clamp(2rem, 6vw, 3rem);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.045em;
+  line-height: 1.25;
+}
+
+.meeting-transcript-panel__recording {
+  --recording-surface: var(--owl-cocoa);
+  --recording-ink: var(--owl-cream);
+  --recording-track: var(--owl-espresso);
+  --recording-signal: var(--owl-peach);
+  background: var(--recording-surface);
+  color: var(--recording-ink);
+}
+
+.meeting-transcript-panel .meeting-transcript-panel__recording :is(h2, .meeting-transcript-panel__timer, .meeting-transcript-panel__label) {
+  color: var(--recording-ink);
+}
+
+.meeting-transcript-panel__recording-header h2 {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.meeting-transcript-panel__recording-header h2::before {
+  inline-size: 0.5rem;
+  block-size: 0.5rem;
+  border-radius: 50%;
+  background: var(--owl-amber);
+  content: '';
+}
+
+.meeting-transcript-panel__recording-header p {
+  color: var(--owl-taupe);
+  font-size: 0.75rem;
+}
+
+.meeting-transcript-panel__meter {
+  display: grid;
+  gap: 0.375rem;
+}
+
+.meeting-transcript-panel__meter meter {
+  inline-size: 100%;
+  block-size: 0.625rem;
+  appearance: none;
+  border: 0;
+  border-radius: 999px;
+  background: var(--surface);
+}
+
+.meeting-transcript-panel__meter meter::-webkit-meter-bar {
+  border: 0;
+  border-radius: 999px;
+  background: var(--surface);
+}
+
+.meeting-transcript-panel__meter meter::-webkit-meter-optimum-value {
+  border-radius: 999px;
+  background: var(--accent);
+}
+
+.meeting-transcript-panel__meter meter::-moz-meter-bar {
+  border-radius: 999px;
+  background: var(--accent);
+}
+
+.meeting-transcript-panel__recording meter {
+  background: var(--recording-track);
+}
+
+.meeting-transcript-panel__recording meter::-webkit-meter-bar {
+  background: var(--recording-track);
+}
+
+.meeting-transcript-panel__recording meter::-webkit-meter-optimum-value {
+  background: var(--recording-signal);
+}
+
+.meeting-transcript-panel__recording meter::-moz-meter-bar {
+  background: var(--recording-signal);
+}
+
+.meeting-transcript-panel audio {
+  width: 100%;
+}
+
+.meeting-transcript-panel__segment {
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+}
+
+.meeting-transcript-panel__segment p {
+  white-space: pre-wrap;
+}
