@@ -14,6 +14,7 @@ from ....configuration import Settings
 from ....sandbox_runner import (
     SandboxExecutionError,
     SandboxUnavailableError,
+    inline_executions_left,
     inline_sandbox_available,
     run_inline_python as run_inline_skill_python,
     run_skill_python_script as run_declared_skill_python_script,
@@ -186,14 +187,21 @@ class RunSkillPythonScriptInput(BaseModel):
     )
     input_paths: Optional[List[str]] = Field(
         default=None,
-        description="Workspace file paths to stage into the sandbox.",
+        description="Workspace file paths to stage into the sandbox, as the file tools show them (for example '/Monthly Report.xlsx').",
     )
     output_paths: Optional[List[str]] = Field(
         default=None,
         description=(
             "Optional inline_code publication filter. Paths may be workspace-relative or below "
-            "/workspace. When omitted in object-store mode, every validated workspace change is "
-            "published; legacy PVC staging still requires explicit paths."
+            "/workspace. An omitted or empty list publishes all validated changes in object-store "
+            "mode. PVC staging publishes only listed files."
+        ),
+    )
+    read_only: bool = Field(
+        default=False,
+        description=(
+            "Set true for inline analysis that reports on stdout. Discards all workspace changes, "
+            "including scratch files. Omit output_paths when using this option."
         ),
     )
     args: Optional[List[str]] = Field(
@@ -392,6 +400,7 @@ def build_run_skill_python_script_tool(settings: Settings, workspace_state: Work
         inline_code: str,
         input_paths: List[str],
         output_paths: List[str],
+        read_only: bool,
         timeout_seconds: Optional[int],
     ) -> str:
         try:
@@ -401,6 +410,7 @@ def build_run_skill_python_script_tool(settings: Settings, workspace_state: Work
                 inline_code=inline_code,
                 input_paths=input_paths,
                 output_paths=output_paths,
+                read_only=read_only,
                 timeout_seconds=timeout_seconds,
             )
         except SandboxUnavailableError as exc:
@@ -412,6 +422,8 @@ def build_run_skill_python_script_tool(settings: Settings, workspace_state: Work
             f"Run ID: {result.run_id}",
             f"Job: {result.job_name}",
             f"Source SHA256: {result.source_sha256}",
+            # Lets the model plan its remaining runs instead of finding the limit by failing.
+            f"Inline runs left in this request: {inline_executions_left(workspace_state)}",
         ]
         if result.output_files:
             lines.append("Published workspace files:")
@@ -444,6 +456,7 @@ def build_run_skill_python_script_tool(settings: Settings, workspace_state: Work
         output_paths: Optional[List[str]] = None,
         timeout_seconds: Optional[int] = None,
         callbacks: Optional[CallbackManagerForToolRun] = None,
+        read_only: bool = False,
     ) -> str:
         """Run a declared Python script, or inline Python, from the active skill in the sandbox."""
         blocked = tagged_files_mode_guard(workspace_state.context, "run_skill_python_script")
@@ -474,16 +487,23 @@ def build_run_skill_python_script_tool(settings: Settings, workspace_state: Work
                     "args is only valid with script_name.",
                     "Remove args from the inline call; do not repeat this invalid call.",
                 )
+            if read_only and output_paths:
+                return _skill_sandbox_error(
+                    "SKILL_SANDBOX_REQUEST_INVALID",
+                    "read_only requires empty output_paths.",
+                    "For stdout-only analysis, keep read_only enabled and omit output_paths.",
+                )
             return _run_inline(
                 inline_code=str(inline_code),
                 input_paths=input_paths or [],
                 output_paths=output_paths or [],
+                read_only=read_only,
                 timeout_seconds=timeout_seconds,
             )
-        if output_paths or timeout_seconds is not None:
+        if output_paths or timeout_seconds is not None or read_only:
             return _skill_sandbox_error(
                 "SKILL_SANDBOX_REQUEST_INVALID",
-                "output_paths and timeout_seconds are only valid with inline_code.",
+                "output_paths, timeout_seconds, and read_only are only valid with inline_code.",
                 "Remove inline-only arguments from the declared-script call; do not repeat this invalid call.",
             )
         script_name = _canonical_declared_script_name(workspace_state, str(script_name))
@@ -647,7 +667,8 @@ def build_run_skill_python_script_tool(settings: Settings, workspace_state: Work
             "Run Python in the configured sandbox. Provide exactly one of script_name or inline_code. "
             "script_name runs a reviewed script declared in the active skill. inline_code runs in an "
             "isolated Kubernetes Job with a private writable /workspace snapshot; the host publishes "
-            "only its validated successful diff, optionally filtered by output_paths. Inline runs have "
+            "only its validated successful diff, optionally filtered by output_paths. Set read_only=true "
+            "for stdout-only analysis and discard all workspace changes. Inline runs have "
             "no arbitrary internet access or runtime package installation and are bounded per run. "
             "Never use inline_code merely to list, search, or read skill assets; use read_file instead."
         )
