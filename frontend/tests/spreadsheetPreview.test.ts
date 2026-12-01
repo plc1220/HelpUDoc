@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import JSZip from 'jszip';
 import * as XLSX from 'xlsx';
 
 import { buildXlsxFixture, type XlsxFixtureName } from '../e2e/fixtures/xlsxFixtures.ts';
@@ -99,6 +100,66 @@ test('large sheets report their real size and are cut at the preview limits', as
   const alpha = sheetNamed((await preview('multi')).sheets, 'Alpha');
   assert.equal(alpha.truncatedRows, false);
   assert.equal(alpha.truncatedColumns, false);
+});
+
+for (const bookType of ['xlsx', 'xlsm', 'xls', 'xlsb', 'ods'] as const) {
+  test(`${bookType} sheets with data only after the row limit are truncated, not empty`, () => {
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, { '!ref': 'D250', D250: { t: 's', v: 'outside preview' } }, 'Sparse');
+    const bytes = XLSX.write(workbook, { type: 'array', bookType });
+    const sheet = sheetNamed(buildWorkbookPreview(XLSX, bytes, LIMITS).sheets, 'Sparse');
+
+    assert.equal(sheet.isEmpty, false);
+    assert.equal(sheet.totalRows, 250);
+    assert.equal(sheet.totalColumns, 4);
+    assert.equal(sheet.truncatedRows, true);
+    assert.equal(sheet.rows.length, LIMITS.maxRows);
+    assert.equal(cell(sheet, 'D100').text, '');
+  });
+}
+
+test('the OOXML dimension fallback ignores comments and out-of-grid references', async () => {
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, { '!ref': 'D250', D250: { t: 's', v: 'outside preview' } }, 'Sparse');
+  const zip = await JSZip.loadAsync(XLSX.write(workbook, { type: 'array', bookType: 'xlsx' }));
+  const worksheetPath = 'xl/worksheets/sheet1.xml';
+  const worksheetFile = zip.file(worksheetPath);
+  assert.ok(worksheetFile);
+  const worksheetXml = await worksheetFile.async('string');
+  const buildSheet = async (xml: string) => {
+    zip.file(worksheetPath, xml);
+    const bytes = await zip.generateAsync({ type: 'uint8array' });
+    return sheetNamed(buildWorkbookPreview(XLSX, bytes, LIMITS).sheets, 'Sparse');
+  };
+
+  const withComment = await buildSheet(worksheetXml.replace('<dimension', '<!-- <dimension ref="D999"/> --><dimension'));
+  assert.equal(withComment.totalRows, 250);
+
+  for (const invalidRef of ['XFE250', 'D1048577']) {
+    const invalidDimension = await buildSheet(worksheetXml.replace('ref="D250"', `ref="${invalidRef}"`));
+    assert.equal(invalidDimension.totalRows, 250, invalidRef);
+    assert.equal(invalidDimension.totalColumns, 4, invalidRef);
+  }
+});
+
+test('a dimensionless OOXML sheet derives its preview extent from populated cell addresses', async () => {
+  const zip = await JSZip.loadAsync(await buildXlsxFixture('sparsePastLimit'));
+  const worksheetPath = 'xl/worksheets/sheet1.xml';
+  const worksheetFile = zip.file(worksheetPath);
+  assert.ok(worksheetFile);
+  const xml = (await worksheetFile.async('string'))
+    .replace('<dimension ref="D250"/>', '')
+    .replace('</sheetData>', '<row r="999"><c r="XFD999" s="1"/></row></sheetData>');
+  zip.file(worksheetPath, xml);
+  const bytes = await zip.generateAsync({ type: 'uint8array' });
+  const sheet = sheetNamed(buildWorkbookPreview(XLSX, bytes, LIMITS).sheets, 'Sparse');
+
+  assert.equal(sheet.isEmpty, false);
+  assert.equal(sheet.totalRows, 250);
+  assert.equal(sheet.totalColumns, 4);
+  assert.equal(sheet.truncatedRows, true);
+  assert.equal(sheet.rows.length, LIMITS.maxRows);
+  assert.equal(cell(sheet, 'D100').text, '');
 });
 
 test('parsing does not change the workbook bytes', async () => {

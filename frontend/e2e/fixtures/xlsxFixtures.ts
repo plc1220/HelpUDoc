@@ -42,9 +42,12 @@ const sheetXml = (sheet: FixtureSheet) => {
   for (const item of cells) rows.set(item.row, [...(rows.get(item.row) ?? []), cellXml(item.address, item.cell)]);
   const rowXml = [...rows].map(([row, xml]) => `<row r="${row + 1}">${xml.join('')}</row>`).join('');
   // Like openpyxl, an empty sheet still declares A1:A1, so SheetJS reports a range with no cells.
-  const dimension = cells.length
-    ? `${columnName(Math.min(...cells.map(c => c.column)))}${Math.min(...cells.map(c => c.row)) + 1}:${columnName(Math.max(...cells.map(c => c.column)))}${Math.max(...cells.map(c => c.row)) + 1}`
-    : 'A1:A1';
+  let dimension = 'A1:A1';
+  if (cells.length === 1) {
+    dimension = cells[0].address;
+  } else if (cells.length > 1) {
+    dimension = `${columnName(Math.min(...cells.map(c => c.column)))}${Math.min(...cells.map(c => c.row)) + 1}:${columnName(Math.max(...cells.map(c => c.column)))}${Math.max(...cells.map(c => c.row)) + 1}`;
+  }
   return `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="${dimension}"/><sheetData>${rowXml}</sheetData></worksheet>`;
 };
 
@@ -83,6 +86,7 @@ export const XLSX_FIXTURES = {
     { name: 'Big', cells: bigCells },
   ],
   offset: [{ name: 'Sheet1', cells: { C3: 'C3 here' } }],
+  sparsePastLimit: [{ name: 'Sparse', cells: { D250: 'outside preview' } }],
   emptyFirst: [{ name: 'Blank', cells: {} }, { name: 'Data', cells: { A1: 'x' } }],
   // A hidden sheet comes first, so the preview must skip it and open "Visible".
   hiddenFirst: [

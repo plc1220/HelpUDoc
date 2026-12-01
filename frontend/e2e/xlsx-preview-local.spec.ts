@@ -126,6 +126,13 @@ test('data that starts away from A1 is shown at its address', async ({ page }) =
   expect(writes).toEqual([]);
 });
 
+test('a sheet with data past the preview limit reports truncation', async ({ page }) => {
+  await openFixture(page, 'sparsePastLimit');
+  await expect(summary(page)).toHaveText('Sparse · 250 rows · 4 columns · Showing rows 1–100 of 250');
+  await expect(cell(page, 'Sparse', 'D100')).toHaveText('');
+  await expect(cell(page, 'Sparse', 'D250')).toHaveCount(0);
+});
+
 test('an empty first sheet says so and later sheets stay reachable', async ({ page }) => {
   const writes = await openFixture(page, 'emptyFirst');
   await expect(sheetTab(page, 'Blank')).toHaveAttribute('aria-current', 'page');
