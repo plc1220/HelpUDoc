@@ -6,6 +6,8 @@ import authRoutes from './auth';
 import workspaceRoutes from './workspaces';
 import workspaceCollaborationRoutes from './workspaceCollaboration';
 import internalAgentRoutes from './internalAgent';
+import { meetingRecordings } from './meetingRecordings';
+import { MeetingRecordingService } from '../services/meetingRecordingService';
 import fileRoutes from './files';
 import conversationRoutes from './conversations';
 import scheduleRoutes from './schedules';
@@ -56,6 +58,9 @@ export default function(
   const workspaceService = new WorkspaceService(dbService);
   const workspacePublicationService = new WorkspacePublicationService(dbService, workspaceService);
   const fileService = new FileService(dbService, workspaceService);
+  const recordings = new MeetingRecordingService(dbService.getDb(), fileService);
+  router.use('/workspaces/:workspaceId/recordings', meetingRecordings(recordings, workspaceService));
+  recordings.startWorker();
   const workspaceCollaborationService = new WorkspaceCollaborationService(
     dbService,
     workspaceService,

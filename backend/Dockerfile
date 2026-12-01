@@ -1,4 +1,11 @@
+FROM node:20-alpine AS meeting-whisper
+ARG MEETING_WHISPER_MODEL_URL
+RUN apk add --no-cache cmake build-base curl
+COPY backend/scripts/build-meeting-whisper.sh /tmp/build-whisper.sh
+RUN sh /tmp/build-whisper.sh
+
 FROM node:20-alpine AS base
+COPY --from=meeting-whisper /opt/meeting-whisper /opt/meeting-whisper
 
 WORKDIR /app
 
