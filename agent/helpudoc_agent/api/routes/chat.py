@@ -38,7 +38,7 @@ from helpudoc_agent.interrupt_payloads import (
     normalize_interrupt_payload_value,
     strip_interrupt_payload_marker,
 )
-from helpudoc_agent.api.stream_reasoning import reasoning_delta_text
+from helpudoc_agent.zenova_image import stream_zenova_image
 from helpudoc_agent.langfuse_callbacks import (
     emit_langfuse_trace_payload,
     langfuse_langchain_callbacks,
@@ -72,7 +72,7 @@ from helpudoc_agent.state import AgentRuntimeState
 from helpudoc_agent.tools_and_schemas import GeminiClientManager
 from helpudoc_agent.utils import SourceTracker
 
-from ..auth_context import extract_agent_request_context
+from ..auth_context import extract_agent_request_context, require_internal_user_context
 from ..constants import (
     _ASSISTANT_ROLES,
     _INTERNAL_STREAM_TEXT_PATTERNS,
@@ -289,6 +289,14 @@ def _research_source_contract_error(
     )
 
 
+def reasoning_delta_text(block: Any) -> str:
+    """Return the reasoning text of a v3 `reasoning-delta` content block, else ''."""
+    if not isinstance(block, dict) or block.get("type") != "reasoning-delta":
+        return ""
+    reasoning = block.get("reasoning")
+    return reasoning if isinstance(reasoning, str) else ""
+
+
 async def _emit_progress(
     handler,
     phase: str,
@@ -398,14 +406,7 @@ def register_chat_routes(
                 {
                     "name": "pro",
                     "displayName": "Pro",
-                    "description": "General assistant optimized for quality (Gemini Flash, high thinking).",
-                    "tools": tool_names,
-                    "subagents": [],
-                },
-                {
-                    "name": "qwen-3.8",
-                    "displayName": "Qwen 3.8",
-                    "description": "General assistant on Qwen3.8 27B via the Zenova gateway.",
+                    "description": "General assistant optimized for quality (Gemini Pro).",
                     "tools": tool_names,
                     "subagents": [],
                 },
@@ -3180,6 +3181,26 @@ def register_chat_routes(
 
     @app.post("/agents/{agent_name}/workspace/{workspace_id}/chat/stream")
     async def chat_stream(agent_name: str, workspace_id: str, chat_request: ChatRequest, request: Request):
+        if registry._resolve_mode(agent_name) == "glm-image":
+            # Image-only mode: no agent graph or tool guards, so check the agent JWT
+            # the way routes/documents.py does before writing into the workspace.
+            image_context = require_internal_user_context(request, agent_jwt_secret=agent_jwt_secret)
+            if str(image_context.get("workspace_id") or "") != workspace_id:
+                raise HTTPException(status_code=403, detail="Agent context does not allow this workspace")
+            if image_context.get("can_write_workspace") is False:
+                raise HTTPException(status_code=403, detail="This workspace is read-only")
+            image_events = stream_zenova_image(
+                settings.zenova,
+                settings.backend.workspace_root / workspace_id,
+                workspace_id,
+                chat_request.message,
+            )
+
+            async def _image_lines():
+                async for image_event in image_events:
+                    yield _json_line(image_event)
+
+            return StreamingResponse(_image_lines(), media_type="application/jsonl")
         try:
             initial_context = _seed_initial_skill_context(_extract_request_context(request), chat_request)
             runtime = await registry.get_or_create(agent_name, workspace_id, initial_context=initial_context)

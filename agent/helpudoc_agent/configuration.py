@@ -332,7 +332,7 @@ class Settings(BaseModel):
     backend: BackendConfig
     tools: Dict[str, ToolConfig]
     mcp_servers: Dict[str, MCPServerConfig] = Field(default_factory=dict)
-    zenova: Optional[ZenovaConfig] = None
+    zenova: ZenovaConfig = Field(default_factory=ZenovaConfig)
 
     def get_tool(self, name: str) -> ToolConfig:
         try:
@@ -491,7 +491,7 @@ def load_settings(config_path: Path | None = None) -> Settings:
         "backend": config_dict.get("backend", {}),
         "tools": {tool["name"]: tool for tool in config_dict.get("tools", [])},
         "mcp_servers": {srv["name"]: srv for srv in config_dict.get("mcp_servers", [])},
-        "zenova": config_dict.get("zenova"),
+        "zenova": config_dict.get("zenova") or {},
     }
     try:
         settings = Settings.model_validate(payload)  # type: ignore[attr-defined]

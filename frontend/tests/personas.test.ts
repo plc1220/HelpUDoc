@@ -4,6 +4,6 @@ import { normalizePersonaName } from '../src/features/workspace/utils/personas.t
 
 test('normalizePersonaName keeps the Zenova personas', () => {
   assert.equal(normalizePersonaName('qwen-3.8'), 'qwen-3.8');
-  assert.equal(normalizePersonaName('qwen-image'), 'qwen-image');
+  assert.equal(normalizePersonaName('glm-image'), 'glm-image');
   assert.equal(normalizePersonaName('something-else'), 'fast');
 });

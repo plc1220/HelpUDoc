@@ -23,14 +23,16 @@ export const DEFAULT_PERSONAS: AgentPersona[] = [
     displayName: 'Qwen 3.8',
     description: 'Qwen3.8 27B on Zenova',
   },
+  {
+    name: 'glm-image',
+    displayName: 'GLM Image',
+    description: 'Image generation on Zenova',
+  },
 ];
 
-export const LANDING_PERSONA_ORDER = ['lite', 'fast', 'pro', 'qwen-3.8', 'qwen-image'];
-
-// Persona ids the agent resolves to a mode of the same name.
-const KNOWN_PERSONA_NAMES = new Set(['fast', 'lite', 'pro', 'qwen-3.8', 'qwen-image']);
+export const LANDING_PERSONA_ORDER = ['lite', 'fast', 'pro'];
 
 export const normalizePersonaName = (name: string): string => {
   const normalized = String(name || '').trim().toLowerCase();
-  return KNOWN_PERSONA_NAMES.has(normalized) ? normalized : DEFAULT_PERSONA_NAME;
+  return DEFAULT_PERSONAS.some((persona) => persona.name === normalized) ? normalized : DEFAULT_PERSONA_NAME;
 };

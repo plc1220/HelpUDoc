@@ -29,11 +29,10 @@ class ChatZenova(ChatOpenAI):
         generation_chunk = super()._convert_chunk_to_generation_chunk(
             chunk, default_chunk_class, base_generation_info
         )
-        choices = chunk.get("choices") or []
-        delta = (choices[0].get("delta") or {}) if choices else {}
-        reasoning = delta.get("reasoning") or delta.get("reasoning_content")
         if generation_chunk is None:
             return None
+        choices = chunk.get("choices") or []
+        reasoning = choices[0]["delta"].get("reasoning") if choices else None
         if reasoning:
             generation_chunk.message.additional_kwargs["reasoning_content"] = reasoning
         if "model_provider" in generation_chunk.message.response_metadata:

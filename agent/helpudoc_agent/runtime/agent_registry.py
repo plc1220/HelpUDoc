@@ -51,7 +51,7 @@ from ..slide_style_preview import preview_tool_error
 from ..memory_store import UserScopedStoreBackend
 
 logger = logging.getLogger(__name__)
-ZENOVA_MODES = frozenset({"qwen-3.8", "qwen-image"})
+ZENOVA_MODES = frozenset({"qwen-3.8", "glm-image"})
 
 GENERAL_SYSTEM_PROMPT = (
     "You are a general assistant. Use skills for specialized tasks. "
@@ -408,8 +408,6 @@ class AgentRegistry:
         if model is not None:
             return model
         if provider == "zenova":
-            if self.settings.zenova is None:
-                raise ValueError("The zenova block is missing from runtime.yaml")
             model = create_zenova_chat_model(self.settings.zenova)
             self._models[cache_key] = model
             return model
@@ -613,7 +611,7 @@ class AgentRegistry:
         if not builder_mode:
             await mcp_manager.initialize(
                 candidate_server_names=candidate_mcp_servers,
-                preflight_gemini=self.settings.model.provider == "gemini" and mode != "qwen-3.8",
+                preflight_gemini=self.settings.model.provider == "gemini",
             )
         preferred_server = workspace_state.context.get("preferred_mcp_server")
         normalized_preferred = str(preferred_server).strip() if isinstance(preferred_server, str) else ""
