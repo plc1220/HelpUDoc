@@ -8,6 +8,7 @@ langgraph==1.2.2
 langchain-google-genai==4.2.4
 google-genai==1.70.0
 langchain-google-vertexai==3.2.3
+langchain-openai==1.2.2
 deepagents[quickjs]==0.6.7
 langchain-mcp-adapters==0.3.2
 langgraph-checkpoint-postgres>=3.0.5
