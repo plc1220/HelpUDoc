@@ -6,6 +6,7 @@ metadata:
 automountServiceAccountToken: true
 imagePullSecrets:
   - name: zaku-registry-pull
+  - name: harbor-pull
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -46,6 +47,7 @@ automountServiceAccountToken: false
 # Sandbox Jobs set no pull secret of their own; they inherit this one.
 imagePullSecrets:
   - name: zaku-registry-pull
+  - name: harbor-pull
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -218,7 +220,7 @@ spec:
         size(object.spec.template.spec.containers) == 1 &&
         object.spec.template.spec.containers.all(container,
           container.name == 'runner' &&
-          container.image.startsWith('gcr.io/my-rd-coe-demo-gen-ai/helpudoc-inline-sandbox:') &&
+          container.image.startsWith('10.3.100.105:10043/helpudoc/helpudoc-inline-sandbox:') &&
           container.command == ['python', '/opt/helpudoc/sandbox_supervisor.py'] &&
           container.securityContext.allowPrivilegeEscalation == false &&
           container.securityContext.readOnlyRootFilesystem == true &&

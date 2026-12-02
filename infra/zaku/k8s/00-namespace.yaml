@@ -3,8 +3,9 @@ kind: Namespace
 metadata:
   name: helpudoc
 ---
-# Zaku pulls app images from Artifact Registry with this secret (created in
-# step 5c). Pods without their own serviceAccountName use "default".
+# Zaku pulls app images from GCR with zaku-registry-pull (created in
+# zaku_steps.md step 5c) and from Harbor with harbor-pull (zaku_CICD.md
+# step 1b). Pods without their own serviceAccountName use "default".
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -12,3 +13,4 @@ metadata:
   namespace: helpudoc
 imagePullSecrets:
   - name: zaku-registry-pull
+  - name: harbor-pull
