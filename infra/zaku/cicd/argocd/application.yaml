@@ -1,0 +1,24 @@
+# Argo CD Application for HelpUDoc on zaku. See docs/zaku_CICD.md step 2.
+# Apply by hand: kubectl apply -f infra/zaku/cicd/argocd/application.yaml
+# No resources finalizer, so deleting this Application leaves the app running.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: helpudoc-zaku
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/plc1220/HelpUDoc.git
+    targetRevision: chore/zaku-cicd
+    path: infra/zaku/k8s
+    directory:
+      # The CronJob waits for zaku_steps.md step 7 (hand run, timezone check).
+      exclude: 52-daily-reflection-cron.yaml
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: helpudoc
+  syncPolicy:
+    # Sync each new commit. Prune and self-heal stay off: deleting a file
+    # doesn't delete the object, and hand kubectl changes stay until the next commit.
+    automated: {}
