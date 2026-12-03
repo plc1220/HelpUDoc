@@ -35,6 +35,10 @@ spec:
           value: unix:///run/user/1000/buildkit/buildkitd.sock
         - name: DOCKER_CONFIG
           value: /home/user/.docker-harbor
+        # buildctl, not buildkitd, fetches Harbor's login token, and it only
+        # reads the system CAs, not buildkitd.toml. This adds harbor-ca.crt.
+        - name: SSL_CERT_DIR
+          value: /etc/ssl/certs:/etc/buildkit
       securityContext:
         # Rootless BuildKit creates user and mount namespaces, which the
         # default seccomp profile blocks.
