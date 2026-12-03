@@ -9,15 +9,15 @@ def DEPLOY_BRANCH = 'zaku-deploy'
 // Every path the four Dockerfiles copy from. A commit that changes none of
 // them reuses the images that are live now.
 def IMAGE_INPUTS = 'backend frontend agent packages skills plugins .dockerignore'
-// Off until the github-helpudoc credential exists. While off, the pipeline
-// builds, pushes and smoke-tests the images, and deploys nothing.
-def WRITE_DEPLOY = false
+// Pushes to zaku-deploy with the github-helpudoc credential. Set to false to
+// build, push and smoke-test the images without deploying anything.
+def WRITE_DEPLOY = true
 
 // properties() replaces the job's settings on every run, so the poll trigger
 // lives here. A trigger set in the job UI would disappear after the first run.
 properties([
     disableConcurrentBuilds(),
-    pipelineTriggers([pollSCM('H/5 * * * *')]),
+    pipelineTriggers([pollSCM('H/5 * * * *')]), //MEAT: how often Jenkins checks git
     parameters([booleanParam(name: 'FORCE_BUILD', defaultValue: false,
         description: 'Build new images even if no image input changed, for example after a Jenkinsfile change to the build')]),
 ])

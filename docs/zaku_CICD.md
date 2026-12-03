@@ -810,4 +810,12 @@ Notes:
 
 The 4b group B commands now use a fixed worktree path and one `$` per line, because two `$` on one line got mangled in chat (see group C above).
 
-Next: 4b group B, seed `zaku-deploy`, then commit `application.yaml`.
+4b group B (2026-12-03, laptop): seeded `zaku-deploy` with `038921a3` ("deploy: seed from chore/zaku-cicd 0a3e20c8"), only `infra/zaku/k8s`. `git diff --stat` between `origin/chore/zaku-cicd` and `origin/zaku-deploy` on `infra/zaku/k8s` prints nothing. Pushed `bff96d08` with `application.yaml` (`targetRevision: zaku-deploy`) and this doc. The push starts build 4, which writes nothing because `WRITE_DEPLOY` is still `false`.
+
+Test 4b part 1 (2026-12-03, jumphost):
+
+- Red, before group C: `chore/zaku-cicd Synced Healthy bff96d08…`.
+- Group C: `kubectl apply` of `application.yaml` from `bff96d08` printed `application.argoproj.io/helpudoc-zaku configured`.
+- Green, about a minute later: `zaku-deploy Synced Healthy 038921a3…`. `diff` of the `helpudoc` pod names and start times before and after printed nothing. All 10 pods kept their start times, with `helpudoc-app-78b45d56c4-5wxh5` still at 2026-12-02T03:22:35Z.
+
+Next: 4b group D, set `WRITE_DEPLOY = true` in the Jenkinsfile and push. Then the 4b part 2 test.
