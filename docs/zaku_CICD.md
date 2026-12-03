@@ -14,7 +14,8 @@ The goal is a pipeline that runs entirely inside zaku. Jenkins builds the images
 |---|---|---|
 | Where Jenkins and Argo CD run | On zaku, in new namespaces `jenkins` and `argocd` | 2026-12-01 |
 | Who builds images | Jenkins builds all four images from source and pushes them to Harbor. Zaku stops pulling app images from GCR. This replaces the "keep GCR" decision in [zaku_steps.md](zaku_steps.md). The senior approved it on 2026-12-02: zaku no longer pulls from GCR | 2026-12-02 |
-| Config repo | No separate repo. Argo CD watches `infra/zaku/k8s` in `plc1220/HelpUDoc`, and Jenkins writes tags into the same folder | 2026-12-01 |
+| Config repo | No separate repo. Argo CD watches `infra/zaku/k8s` in `plc1220/HelpUDoc` | 2026-12-01 |
+| Deploy branch | Argo CD watches branch `zaku-deploy`, which only Jenkins writes. Each commit there is `infra/zaku/k8s` from one source commit with the image tags filled in, so code and YAML go live together. Jenkins never commits to the source branch. Replaces the earlier plan of tag-bump commits on the source branch. Discussion: [zaku_deploy_branch_issue.md](zaku_deploy_branch_issue.md) | 2026-12-02 |
 | Branch | All CI/CD work happens on `chore/zaku-cicd`, a branch from `chore/adapt-zaku`. Argo CD and Jenkins track it until it merges, then `master`. `master` has no branch protection, so Jenkins can push there. Push the branch to GitHub before step 2, because Argo CD and Jenkins read from GitHub, not from the laptop | 2026-12-01 |
 | Order | Harbor, then Argo CD, then the switch to Harbor, then Jenkins | 2026-12-01 |
 
@@ -24,7 +25,7 @@ Checked on 2026-12-01.
 
 | Piece | State |
 |---|---|
-| Harbor | Runs in namespace `harbor`. ZStack installed it with Helm. Version v2.6.0, logins stored in Harbor's own database. Address `https://10.3.100.105:10043`, served through port 10043 of the nginx controller's LoadBalancer Service in `zstack-middleware`. The laptop reaches it. ZStack's own CA (issuer "Untrusted CA") signed the certificate, which has CN `*.myharbor.com` and covers IP 10.3.100.105. ZStack set containerd to trust that CA: `/etc/containerd/certs.d/10.3.100.105:10043/` holds `hosts.toml` and `ca.crt`, and the node pulls from Harbor (step 1a). ZStack's auto-injected Secret `secret-edge` holds a login for this host. No HelpUDoc pod pulls from Harbor yet |
+| Harbor | Runs in namespace `harbor`. ZStack installed it with Helm. Version v2.6.0, logins stored in Harbor's own database. Address `https://10.3.100.105:10043`, served through port 10043 of the nginx controller's LoadBalancer Service in `zstack-middleware`. The laptop reaches it. ZStack's own CA (CN `harbor-ca`, valid until 2126-10-19) signed the certificate, which has CN `*.myharbor.com` and covers IP 10.3.100.105. ZStack set containerd to trust that CA: `/etc/containerd/certs.d/10.3.100.105:10043/` holds `hosts.toml` and `ca.crt`, and the node pulls from Harbor (step 1a). ZStack's auto-injected Secret `secret-edge` holds a login for this host. No HelpUDoc pod pulls from Harbor yet |
 | Jenkins | Not on zaku and not in the repo |
 | Argo CD | Not on zaku (no `argoproj` CRDs) and not in the repo |
 | Current CI | GitHub Actions `.github/workflows/deploy-gke.yml` builds into GCR with buildx and deploys to GKE only |
@@ -34,14 +35,19 @@ Checked on 2026-12-01.
 ## Target pipeline
 
 ```
-push to chore/zaku-cicd
-  -> Jenkins polls git every 5 min (skips commits that only touch infra/zaku/k8s)
-  -> BuildKit builds backend, frontend, agent, inline-sandbox in parallel
-  -> push to 10.3.100.105:10043/helpudoc/helpudoc-<name>:<git sha>
-  -> smoke tests run in pods started from the new agent and sandbox images
-  -> Jenkins rewrites the tag in infra/zaku/k8s, commits, pushes
-  -> Argo CD sees the commit (polls every 3 min) and syncs infra/zaku/k8s to the cluster
+push to chore/zaku-cicd (code, YAML, or both)
+  -> Jenkins polls git every 5 min and takes the newest commit
+  -> did any image input change since the live tag?
+       yes: BuildKit builds backend, frontend, agent, inline-sandbox in parallel
+            -> push to 10.3.100.105:10043/helpudoc/helpudoc-<name>:<git sha>
+            -> smoke tests run in pods started from the new agent and sandbox images
+       no:  reuse the live tag
+  -> Jenkins copies infra/zaku/k8s from that commit, fills in the tags,
+     commits to zaku-deploy and pushes (nothing to commit: no deploy)
+  -> Argo CD sees the commit (polls every 3 min) and syncs it to the cluster
 ```
+
+Image inputs are the folders the Dockerfiles copy from: `backend`, `frontend`, `agent`, `packages`, `skills`, `plugins`, and `.dockerignore`.
 
 Jenkins polls because GitHub can't send webhooks into zaku's private network.
 
@@ -49,11 +55,21 @@ The build uses BuildKit because three Dockerfiles use `RUN --mount=type=cache` (
 
 ## Why Jenkins commits to git
 
-Argo CD only reads git. It makes the cluster match the YAML in `infra/zaku/k8s` and takes no orders from Jenkins. So the only way for Jenkins to deploy a new tag is to edit the tag in the YAML, commit, and push. That commit is the tag-bump commit.
+Argo CD only reads git. It makes the cluster match the YAML in `infra/zaku/k8s` and takes no orders from Jenkins. So the only way for Jenkins to deploy a new tag is to put the tag in YAML, commit, and push.
+
+Jenkins commits to `zaku-deploy`, not to the branch people push to. If Argo CD watched the source branch, a commit with code and YAML would go live in two halves: Argo CD would apply the YAML within 3 minutes with the old images, and the new images about 15 minutes later, when Jenkins' tag commit arrived. Old code would run with new YAML in between, and `helpudoc-app` would restart twice. With the deploy branch, Jenkins writes the YAML and the tags in one commit, after the images pass the smoke test.
+
+Other effects:
+
+- Jenkins never pushes to the source branch, so the laptop never falls behind it and nobody needs `git pull --rebase` after a deploy.
+- No build loops, so the job needs no excluded regions. A docs-only commit runs Jenkins for about a minute and commits nothing.
+- YAML-only changes go through Jenkins too. They take up to about 9 minutes (5 min poll, about 1 min run, 3 min Argo CD poll) instead of 3.
+- The tags in `infra/zaku/k8s` on the source branch stop changing. `zaku-deploy` holds the live tags.
+- Each commit on `zaku-deploy` is one state that ran on zaku. Its message names the source commit and the image tag.
 
 Reading the repo works without a login if the repo is public, but GitHub always requires one for a push. Jenkins needs a GitHub token with write access to `plc1220/HelpUDoc`. Without it, Jenkins still builds and pushes images, but nothing gets deployed.
 
-A tag-bump commit is itself a new commit on the branch. Without a rule, Jenkins would build it, push another bump commit, build that, and repeat forever. The Jenkins Git setting "excluded regions" stops this: when a new commit only changes files under `infra/zaku/k8s/`, Jenkins doesn't start a build. A hand edit that only touches the zaku YAML, such as a memory limit, also skips the build. That's correct, since no code changed, and Argo CD still applies the edit.
+If Jenkins is down, the emergency path is a hand commit to `zaku-deploy` from the laptop. Make the same change on the source branch too, or Jenkins' next deploy undoes it.
 
 ## Who does what
 
@@ -70,7 +86,7 @@ Each step works without the next one and has its own rollback.
 | 1 | Harbor gate | No | Delete the test pod and image |
 | 2 | Argo CD, adopting the current GCR state | No, the sync shows no diff | `helm uninstall`, with the Application's cascade delete off |
 | 3 | Switch the app to Harbor through Argo CD | Yes, same image tag from a new registry | `git revert` the switch commit |
-| 4 | Jenkins | Yes, new builds | `git revert` a bump commit |
+| 4 | Jenkins | Yes, new builds | `git revert` the latest commit on `zaku-deploy`. To undo the switch itself, apply the Application with `targetRevision: chore/zaku-cicd` |
 | 5 | Clean up the GCR pull secret, move to `master` | No | Re-add the secret name |
 
 Each step ends with one test. Run it before the step and see it fail (red), then run it after the step and see it pass (green). Progress and test results go in the [BACKLOG](#backlog).
@@ -372,59 +388,186 @@ kubectl -n helpudoc rollout status deploy/helpudoc-app --timeout=10m
 
 ### 4. Jenkins
 
-New file `infra/zaku/cicd/jenkins/values.yaml` for the `jenkins/jenkins` Helm chart. Its only setting is `persistence.storageClass: edge-lvm`. `edge-lvm` isn't the default StorageClass, so without this setting the controller PVC stays Pending. The chart already includes the Kubernetes, Git, Pipeline and Credentials Binding plugins.
+The GitHub token comes later, so step 4 has two parts. In 4a, Jenkins builds, pushes and smoke-tests the images and deploys nothing. Argo CD keeps watching `chore/zaku-cicd`. In 4b, the token arrives, Argo CD moves to `zaku-deploy`, and Jenkins starts writing it.
 
-New file `infra/zaku/cicd/jenkins/buildkitd-config.yaml`, a ConfigMap in `jenkins` with a `buildkitd.toml` and ZStack's CA (a copy of `/etc/containerd/certs.d/10.3.100.105:10043/ca.crt` from the node). `buildkitd.toml` sets `ca = [...]` for `10.3.100.105:10043`, so BuildKit checks Harbor's certificate the same way containerd does.
+Files:
+
+- `infra/zaku/cicd/jenkins/values.yaml`, values for the `jenkins/jenkins` Helm chart `5.14.8` (Jenkins 2.580.3). Its only setting is `persistence.storageClass: edge-lvm`. `edge-lvm` isn't the default StorageClass, so without this setting the controller PVC stays Pending. The chart's default plugins (Kubernetes, Pipeline, Git, Configuration as Code) bring in Credentials Binding too.
+- `infra/zaku/cicd/jenkins/buildkitd-config.yaml`, a ConfigMap `buildkitd-config` in `jenkins` with `buildkitd.toml` and ZStack's CA (a copy of `/etc/containerd/certs.d/10.3.100.105:10043/ca.crt` from the node). `buildkitd.toml` sets `ca = [...]` for `10.3.100.105:10043`, so BuildKit checks Harbor's certificate the same way containerd does.
+- `infra/zaku/cicd/Jenkinsfile`, a scripted pipeline. It follows the build step of `deploy-gke.yml` with the registry swapped.
+- `infra/zaku/cicd/argocd/application.yaml`, `targetRevision: zaku-deploy`. Applied in 4b group C, not before.
+
+What the Jenkinsfile does:
+
+- Decide stage: checks out the newest commit on the source branch (`src`). Reads the live tag from the backend image in `50-app.yaml` on `zaku-deploy`. If `git diff` shows no change to the image inputs between the live tag and `src`, the run reuses the live tag and skips the build and smoke stages. Otherwise the tag is `src`. It builds when `zaku-deploy` doesn't exist yet, when the live tag's commit isn't in the checkout, or when the build parameter `FORCE_BUILD` is ticked. Tick it after a Jenkinsfile change to the build itself, because the Jenkinsfile isn't an image input.
+- Build pod: one `moby/buildkit:v0.35.1-rootless` container next to Jenkins' own `jnlp` container. The BuildKit daemon is the container's main process, with `--oci-worker-no-process-sandbox` and seccomp `Unconfined`, which rootless BuildKit needs. The zaku node runs EL8, which has no AppArmor, so there's no AppArmor setting. The container mounts `harbor-push` as its Docker config and the `buildkitd-config` ConfigMap. If rootless fails on zaku's kernel, switch to the privileged image.
+- `TAG` is `src` when building, `REG` is `10.3.100.105:10043/helpudoc`.
+- Four parallel `buildctl build` calls against that daemon, with the same Dockerfiles and build args as GKE, all for `linux/amd64`:
+  - `backend/Dockerfile.gke` to `helpudoc-backend`
+  - `frontend/Dockerfile.gke` to `helpudoc-frontend`, with `VITE_GOOGLE_CLIENT_ID` and `VITE_AUTH_MODE=hybrid`
+  - `agent/Dockerfile.gke` to `helpudoc-agent`, with `GIT_COMMIT`. BuildKit sets `TARGETARCH=amd64` from the platform.
+  - `agent/Dockerfile.sandbox` to `helpudoc-inline-sandbox`
+- No `--opt attest:provenance` or `--opt attest:sbom` flags. `buildctl` adds attestation manifests only when asked. (`docker buildx` adds provenance by default, and that is where the GCR attestations came from.) Harbor 2.6 has no OCI referrers API, so pushing an attestation manifest there fails (step 3 BACKLOG).
+- The layer cache goes to `$REG/helpudoc-buildcache-<name>:buildcache`, the same names GKE uses in GCR. The export uses `image-manifest=true` so Harbor stores it as a plain OCI image, and `ignore-error=true` so a cache failure doesn't fail the build.
+- Smoke stage: a second pod runs the new agent and sandbox images with `sleep infinity`, pulling with `harbor-pull`. The agent container runs `smoke_import.py`, `officecli --version`, `smoke_officecli.py` and `smoke_office_preview.py`. The sandbox container runs the `docx` import check. GKE runs the same checks.
+- Write stage, only when `WRITE_DEPLOY = true` at the top of the Jenkinsfile: a third pod fetches `zaku-deploy`, replaces its `infra/zaku/k8s` with the folder from `src`, and `sed` sets the 40-character tag after `$REG/helpudoc-<name>:` in every file. If nothing differs from `zaku-deploy`, it stops. Otherwise it commits `deploy <short src>` as `zaku-jenkins`, with the full source sha and the image tag in the message, and pushes. A failed build or smoke test ends the run before this stage, so nothing from `src` goes live, its YAML included.
+- `disableConcurrentBuilds()`, so only one run at a time. Commits pushed during a run wait, and the next run deploys the newest of them, which contains all of them.
+- The poll trigger `H/5 * * * *` is in the Jenkinsfile's `properties()`. That call replaces the job's settings on every run, so a trigger set in the UI would disappear after the first run.
 
 You create these secrets and credentials by hand. They don't go in git.
 
-- Secret `harbor-push` in `jenkins`, docker-registry type, `helpudoc-push` robot. The build container mounts it as its docker config.
-- Secret `harbor-pull` in `jenkins`, for the smoke-test pods.
-- Jenkins credential `github-helpudoc`, a GitHub fine-grained token with Contents read and write on `plc1220/HelpUDoc`. The senior has to issue it or add a bot account.
-- Jenkins credential `vite-google-client-id`, the value of `GOOGLE_OAUTH_CLIENT_ID` from `env/prod/config.env`.
+- Secret `harbor-push` in `jenkins`, docker-registry type, `helpudoc-push` robot. The build container mounts it as its Docker config.
+- Secret `harbor-pull` in `jenkins`, docker-registry type, `helpudoc-pull` robot, for the smoke-test pod.
+- Jenkins credential `vite-google-client-id`, kind "Secret text", the value of `GOOGLE_OAUTH_CLIENT_ID` from `env/prod/config.env`.
+- Jenkins credential `github-helpudoc` (4b), kind "Username with password": a GitHub account name as the username and a fine-grained token with Contents read and write on `plc1220/HelpUDoc` as the password. The senior has to issue it or add a bot account. Jenkins pushes only to `zaku-deploy`, but a fine-grained token can't be limited to one branch.
 
-Create the pipeline job once in the Jenkins UI as "Pipeline script from SCM":
+Create the pipeline job once in the Jenkins UI: New Item, name `helpudoc-zaku`, type Pipeline. The trigger and the `FORCE_BUILD` parameter come from the Jenkinsfile, so leave Triggers empty.
 
 | Setting | Value |
 |---|---|
-| Repo | `plc1220/HelpUDoc` |
-| Branch | `chore/zaku-cicd` |
-| Script path | `infra/zaku/cicd/Jenkinsfile` |
-| Poll SCM | `H/5 * * * *` |
-| Excluded regions | `infra/zaku/k8s/.*` |
+| Pipeline definition | Pipeline script from SCM, SCM Git |
+| Repository URL | `https://github.com/plc1220/HelpUDoc.git`, no credentials |
+| Branch Specifier | `*/chore/zaku-cicd` |
+| Script Path | `infra/zaku/cicd/Jenkinsfile` |
 
-New file `infra/zaku/cicd/Jenkinsfile`. It follows the build step of `deploy-gke.yml` with the registry swapped.
+If a build stops with `Scripts not permitted to use method ...`, approve the method under Manage Jenkins, In-process Script Approval, and run the build again.
 
-- The agent pod has one `moby/buildkit:rootless` container, with seccomp and AppArmor set to `Unconfined`, which rootless BuildKit needs. It mounts `harbor-push` and the buildkitd ConfigMap. If rootless fails on zaku's kernel, switch to the privileged image.
-- `TAG = GIT_COMMIT`, `REG = 10.3.100.105:10043/helpudoc`.
-- Four parallel `buildctl-daemonless.sh build` calls use the same Dockerfiles and build args as GKE:
-  - `backend/Dockerfile.gke` to `helpudoc-backend`
-  - `frontend/Dockerfile.gke` to `helpudoc-frontend`, with `VITE_GOOGLE_CLIENT_ID` and `VITE_AUTH_MODE=hybrid`
-  - `agent/Dockerfile.gke` to `helpudoc-agent`, with `GIT_COMMIT` and `TARGETARCH=amd64`
-  - `agent/Dockerfile.sandbox` to `helpudoc-inline-sandbox`
-- No `--opt attest:provenance` or `--opt attest:sbom` flags. `buildctl` adds attestation manifests only when asked. (`docker buildx` adds provenance by default, and that is where the GCR attestations came from.) Harbor 2.6 has no OCI referrers API, so pushing an attestation manifest there fails (step 3 BACKLOG).
-- The layer cache goes through `--export-cache/--import-cache type=registry,ref=$REG/buildcache-<name>`, as GKE does with GCR.
-- Smoke stage: a pod from the new agent image runs `agent/scripts/smoke_import.py`, `officecli --version`, `smoke_officecli.py` and `smoke_office_preview.py`. A pod from the new sandbox image runs the `docx` import check. GKE runs the same checks.
-- Bump stage: `sed` replaces `$REG/helpudoc-<name>:<old>` with `:<TAG>` in `50-app.yaml`, `60-frontend.yaml` and `52-daily-reflection-cron.yaml`. Jenkins commits `chore(zaku): deploy <short sha>` and pushes. If someone pushed first, it runs `git pull --rebase` and retries up to 3 times.
+#### 4a. Jenkins without deploys
 
-Test for step 4, end to end. Push a small commit that changes a file outside `infra/zaku/k8s`, then:
+Commands. Cluster commands run on the jumphost. Git runs on the laptop.
+
+A. Copy ZStack's CA. On the zaku node as root:
 
 ```bash
-git rev-parse HEAD     # the commit you pushed
+cat /etc/containerd/certs.d/10.3.100.105:10043/ca.crt
+```
+
+Paste it into `harbor-ca.crt` in `buildkitd-config.yaml`, in place of `REPLACE_WITH_CA_FROM_NODE`, indented 4 spaces. On the jumphost, check for Helm:
+
+```bash
+which helm && helm version
+```
+
+B. On the laptop: commit and push the Jenkins files, so the jumphost and Jenkins can read them from GitHub. This commit doesn't touch `infra/zaku/k8s`, so Argo CD changes nothing.
+
+C. On the jumphost: install Helm if it's missing, install Jenkins, create the two Harbor secrets and the ConfigMap.
+
+```bash
+SHA=<sha of the commit from B>
+RAW=https://raw.githubusercontent.com/plc1220/HelpUDoc/$SHA/infra/zaku/cicd
+
+# Helm into ~/bin, same version as the laptop (skip if group A found helm)
+curl -fsSL https://get.helm.sh/helm-v4.3.2-linux-amd64.tar.gz | tar -xz --strip-components=1 -C ~/bin linux-amd64/helm
+~/bin/helm version
+
+~/bin/helm repo add jenkins https://charts.jenkins.io
+~/bin/helm repo update jenkins
+curl -fsSL "$RAW/jenkins/values.yaml" -o /tmp/jenkins-values.yaml
+~/bin/helm install jenkins jenkins/jenkins --version 5.14.8 -n jenkins --create-namespace -f /tmp/jenkins-values.yaml
+kubectl -n jenkins rollout status sts/jenkins --timeout=15m
+kubectl -n jenkins get pods,pvc      # expect jenkins-0 2/2 Running, PVC Bound on edge-lvm
+
+kubectl apply -f "$RAW/jenkins/buildkitd-config.yaml"
+
+read -rs HARBOR_PUSH_SECRET      # the helpudoc-push secret
+read -rs HARBOR_PULL_SECRET      # the helpudoc-pull secret
+kubectl -n jenkins create secret docker-registry harbor-push \
+  --docker-server=10.3.100.105:10043 --docker-username='robot$helpudoc+helpudoc-push' --docker-password="$HARBOR_PUSH_SECRET"
+kubectl -n jenkins create secret docker-registry harbor-pull \
+  --docker-server=10.3.100.105:10043 --docker-username='robot$helpudoc+helpudoc-pull' --docker-password="$HARBOR_PULL_SECRET"
+unset HARBOR_PUSH_SECRET HARBOR_PULL_SECRET
+```
+
+Let `helm install` finish on its own, as with Argo CD.
+
+D. Jenkins UI, credential and job:
+
+```bash
+kubectl -n jenkins get secret jenkins -o jsonpath='{.data.jenkins-admin-password}' | base64 -d; echo
+kubectl -n jenkins port-forward svc/jenkins 8081:8080      # leave running
+```
+
+Open `http://localhost:8081`, log in as `admin`. Add the `vite-google-client-id` credential under Manage Jenkins, Credentials, System, Global credentials. Create the job with the settings above. Click Build Now for the first run. Polling starts after that run, because the first run is when Jenkins reads the trigger from the Jenkinsfile. `zaku-deploy` doesn't exist yet, so the Decide stage builds.
+
+Test for 4a. On the jumphost, with `SHA` set to the commit the build used:
+
+```bash
+export DOCKER_CONFIG=$(mktemp -d)
+kubectl -n helpudoc get secret harbor-pull -o jsonpath='{.data.\.dockerconfigjson}' | base64 -d > "$DOCKER_CONFIG/config.json"
+for n in backend frontend agent inline-sandbox; do
+  echo "$n $(~/bin/crane digest --insecure 10.3.100.105:10043/helpudoc/helpudoc-$n:$SHA 2>&1 | tail -1)"
+done
+rm -rf "$DOCKER_CONFIG"; unset DOCKER_CONFIG
 kubectl -n helpudoc get deploy helpudoc-app \
   -o jsonpath='{.spec.template.spec.containers[?(@.name=="agent")].image}{"\n"}'
 ```
 
-- Red, right after the push: the tag is not the new commit SHA.
-- Green, within about 15 min (poll, build, Argo CD poll): the image ends with `:<the new commit SHA>`, and Jenkins started no second build from its own bump commit.
+- Red, before the first build: each line ends in `NOT_FOUND`.
+- Green, after a build that ends `Finished: SUCCESS`: four `sha256:` digests, and the app's agent image is unchanged (`WRITE_DEPLOY` is off).
+
+#### 4b. Deploys
+
+Run groups C and D in one sitting. Between them, Argo CD watches `zaku-deploy` and Jenkins doesn't write it yet, so pushes to `chore/zaku-cicd` deploy nothing.
+
+A. Jenkins UI: add the `github-helpudoc` credential.
+
+B. Laptop: create `zaku-deploy` with only `infra/zaku/k8s`, exactly as it is on `chore/zaku-cicd` now. Argo CD runs that state today, so the switch in group C changes nothing on the cluster. A separate worktree keeps the untracked files in the main checkout out of the way.
+
+```bash
+git fetch origin
+SRC=$(git rev-parse origin/chore/zaku-cicd)
+WT=$(mktemp -d)
+git worktree add --detach "$WT" "$SRC"
+git -C "$WT" switch --orphan zaku-deploy
+git -C "$WT" checkout "$SRC" -- infra/zaku/k8s
+git -C "$WT" commit -qm "deploy: seed from chore/zaku-cicd $(echo "$SRC" | cut -c1-8)"
+git -C "$WT" push origin zaku-deploy
+git worktree remove "$WT"
+
+git ls-tree -r --name-only zaku-deploy | cut -d/ -f1-3 | sort -u   # expect: infra/zaku/k8s
+git diff --stat "$SRC" zaku-deploy -- infra/zaku/k8s              # expect: no output
+git rev-parse zaku-deploy                                          # the seed sha, for group C
+```
+
+C. Jumphost: point Argo CD at `zaku-deploy`. `SHA` is any pushed commit that has the new `application.yaml`.
+
+```bash
+SHA=<sha>
+kubectl apply -f "https://raw.githubusercontent.com/plc1220/HelpUDoc/$SHA/infra/zaku/cicd/argocd/application.yaml"
+```
+
+D. Laptop: set `WRITE_DEPLOY = true` in the Jenkinsfile, commit and push. The live tag `c5108e6f` differs from the new commit in the image inputs, so Jenkins builds, smoke-tests and writes the first real deploy. `helpudoc-app` restarts once, about 3 min down.
+
+Test for 4b, part 1 (group C). On the jumphost, before and after the apply:
+
+```bash
+kubectl -n argocd get applications.argoproj.io helpudoc-zaku -o jsonpath=\
+'{.spec.source.targetRevision} {.status.sync.status} {.status.health.status} {.status.sync.revision}{"\n"}'
+kubectl -n helpudoc get pods -o custom-columns=NAME:.metadata.name,START:.status.startTime
+```
+
+- Red, before: `chore/zaku-cicd Synced Healthy <source sha>`.
+- Green, about a minute after: `zaku-deploy Synced Healthy <seed sha>`, and every pod keeps its start time.
+
+Test for 4b, part 2 (group D). On the laptop, then the jumphost:
+
+```bash
+git rev-parse HEAD                                   # SRC, the WRITE_DEPLOY commit
+git fetch origin && git log --oneline -1 origin/zaku-deploy
+kubectl -n helpudoc get deploy helpudoc-app \
+  -o jsonpath='{.spec.template.spec.containers[?(@.name=="agent")].image}{"\n"}'
+```
+
+- Red, right after the push: `origin/zaku-deploy` shows the seed commit, and the image ends `:c5108e6f…`.
+- Green, within about 20 min (poll, build, smoke, Argo CD poll): `origin/zaku-deploy` shows `deploy <first 8 of SRC>`, and the image ends `:<SRC>`. `chore/zaku-cicd` has no commit from `zaku-jenkins`.
 
 ### 5. Clean up
 
 Once nothing pulls from GCR, remove `zaku-registry-pull` from `00-namespace.yaml` and `49-skill-sandbox.yaml`.
 
-One GCR ref lives outside git: `HELPUDOC_SANDBOX_IMAGE` in the hand-made ConfigMap `helpudoc-config` (see the step 3 BACKLOG entry). Move it to Harbor before removing the secret. Open question for step 4: set it in `50-app.yaml` to the agent image, like `HELPUDOC_INLINE_SANDBOX_IMAGE`, so Jenkins bumps it with every build. GKE's `deploy-gke.yml` does the same by patching the ConfigMap with the new agent image.
+One GCR ref lives outside git: `HELPUDOC_SANDBOX_IMAGE` in the hand-made ConfigMap `helpudoc-config` (see the step 3 BACKLOG entry). Move it to Harbor before removing the secret. Open question for step 4: set it in `50-app.yaml` to the agent image, like `HELPUDOC_INLINE_SANDBOX_IMAGE`, so Jenkins sets its tag with every deploy. GKE's `deploy-gke.yml` does the same by patching the ConfigMap with the new agent image.
 
-After `chore/zaku-cicd` merges to `master`, set `targetRevision` in the Application and the branch in the Jenkins job to `master`. Jenkins keeps the same token.
+After `chore/zaku-cicd` merges to `master`, set the Branch Specifier in the Jenkins job to `*/master`. Argo CD stays on `zaku-deploy`, and Jenkins keeps the same token.
 
 Test for step 5:
 
@@ -439,8 +582,9 @@ kubectl -n helpudoc get sa default -o jsonpath='{.imagePullSecrets[*].name}{"\n"
 
 | File | Change | Step |
 |---|---|---|
-| `infra/zaku/cicd/argocd/application.yaml` | New | 2 |
-| `infra/zaku/k8s/50-app.yaml`, `60-frontend.yaml`, `52-daily-reflection-cron.yaml` | Registry prefix, then tags from Jenkins | 3, 4 |
+| `infra/zaku/cicd/argocd/application.yaml` | New, then `targetRevision: zaku-deploy` | 2, 4 |
+| `infra/zaku/k8s/50-app.yaml`, `60-frontend.yaml`, `52-daily-reflection-cron.yaml` | Registry prefix. Jenkins sets the tags on `zaku-deploy` only | 3, 4 |
+| Branch `zaku-deploy` | New, only `infra/zaku/k8s`, written by Jenkins | 4 |
 | `infra/zaku/k8s/49-skill-sandbox.yaml` | Admission prefix, pull secret | 3, 5 |
 | `infra/zaku/k8s/00-namespace.yaml` | Pull secret | 3, 5 |
 | `infra/zaku/cicd/jenkins/values.yaml` | New | 4 |
@@ -454,7 +598,7 @@ kubectl -n helpudoc get sa default -o jsonpath='{.imagePullSecrets[*].name}{"\n"
 | Who | Ask | Blocks |
 |---|---|---|
 | Senior | Approval to move zaku off GCR. Approved 2026-12-02 | Step 3 |
-| Senior | A GitHub token with write access to `plc1220/HelpUDoc` for Jenkins | Step 4 |
+| Senior | A GitHub token with write access to `plc1220/HelpUDoc` for Jenkins. Received 2026-12-03, write access not checked yet | Step 4 |
 
 ## BACKLOG
 
@@ -465,8 +609,8 @@ Progress log, updated at the end of every step. Nothing is committed yet.
 | 0. Branch and plan | Done | 2026-12-01 |
 | 1. Harbor gate | Done | 2026-12-01 |
 | 2. Argo CD | Done | 2026-12-02 |
-| 3. Switch to Harbor | Manifest edits ready, not committed. Images not copied yet | 2026-12-02 |
-| 4. Jenkins | To do | |
+| 3. Switch to Harbor | Done | 2026-12-02 |
+| 4. Jenkins | 4a group A done. Files ready, not committed. Token received, not yet in Jenkins (4b) | 2026-12-03 |
 | 5. Clean up | To do | |
 
 ### Step 0. Branch and plan (done 2026-12-01)
@@ -555,12 +699,12 @@ Notes:
 - Argo CD already showed revision `18008010` as Synced before automatic sync was on. It re-reads the branch every 3 minutes whether or not automatic sync is on, and reports Synced when nothing it deploys changed. So group E didn't prove that automatic sync deploys anything. Step 3 is the first commit that changes `infra/zaku/k8s`, and it tests that.
 - With the port-forward running on the jumphost, open the UI from the laptop through an SSH tunnel: `ssh -L 8080:localhost:8080 cmuser@<jumphost>`.
 
-### Step 3. Switch to Harbor (in progress, 2026-12-02)
+### Step 3. Switch to Harbor (done 2026-12-02)
 
 Changes so far:
 
 - The senior approved moving zaku off GCR on 2026-12-02. `chore/zaku-cicd` is zaku's deploy branch until it merges to `master`. Then Argo CD and Jenkins switch to `master` (step 5).
-- Repo, not committed: `50-app.yaml` (7 refs), `60-frontend.yaml` (1) and `52-daily-reflection-cron.yaml` (1) now use `10.3.100.105:10043/helpudoc/helpudoc-*`. The admission policy in `49-skill-sandbox.yaml` checks the Harbor prefix. `harbor-pull` is added next to `zaku-registry-pull` on ServiceAccounts `default` and `helpudoc-agent` in `helpudoc`, and `helpudoc-sandbox-runner` in `helpudoc-sandbox`. No `gcr.io` string is left in `infra/zaku/k8s`.
+- Repo, commit `12356ce3` (docs in `f15e9c09`): `50-app.yaml` (7 refs), `60-frontend.yaml` (1) and `52-daily-reflection-cron.yaml` (1) now use `10.3.100.105:10043/helpudoc/helpudoc-*`. The admission policy in `49-skill-sandbox.yaml` checks the Harbor prefix. `harbor-pull` is added next to `zaku-registry-pull` on ServiceAccounts `default` and `helpudoc-agent` in `helpudoc`, and `helpudoc-sandbox-runner` in `helpudoc-sandbox`. No `gcr.io` string is left in `infra/zaku/k8s`.
 
 Group A (2026-12-02, jumphost): `x86_64`, `crane` 0.22.1 in `~/bin`, Harbor ping `Pong`. `zaku-registry-pull` holds logins for `gcr.io` and `asia-southeast1-docker.pkg.dev`. Red test: count `12`.
 
@@ -575,4 +719,25 @@ Group B (2026-12-02, jumphost): the first `crane copy` run pushed every layer, t
 
 After group B: the temporary Docker config folder is deleted. `helpudoc-config` (hand-made, not in git) sets `HELPUDOC_SANDBOX_IMAGE` to `gcr.io/my-rd-coe-demo-gen-ai/helpudoc-agent:tool-schema-hotfix-20261117-051209@sha256:d869f945…`. The agent uses this image for declared skill-script Jobs in `helpudoc`, and falls back to `python:3.12-slim` when it's unset. It isn't one of the four copied images. It keeps working after the switch, because `zaku-registry-pull` stays on the ServiceAccounts until step 5. Step 5 has to move it off GCR first.
 
-Next: group C.
+Group C (2026-12-02): pushed `f15e9c09` (docs) and `12356ce3` (switch). Argo CD synced it on its own, which is the first deploy through automatic sync. Green test: Application `Synced Healthy 12356ce3aa418fbc7ea5f5ae73574ee4b66b3c4e`, `helpudoc-app` rolled out, GCR count `0` (red was 12). New pods `helpudoc-app-78b45d56c4-5wxh5` (03:22:35 UTC) and `helpudoc-frontend-854bdf4cc-v5z82` (03:22:04 UTC). All 10 pods `Running`. The other 8 pods kept their start times.
+
+### Step 4. Jenkins (in progress, 2026-12-02)
+
+Changes so far:
+
+- Repo, not committed: `infra/zaku/cicd/jenkins/values.yaml`, `infra/zaku/cicd/jenkins/buildkitd-config.yaml` (CA still a placeholder) and `infra/zaku/cicd/Jenkinsfile` with `BUMP_TAGS = false`.
+- Versions picked on 2026-12-02: chart `jenkins/jenkins` 5.14.8 (Jenkins 2.580.3), `moby/buildkit:v0.35.1-rootless`.
+- The plan's four `buildctl-daemonless.sh` calls became one BuildKit daemon per build pod with four `buildctl` clients. Each `buildctl-daemonless.sh` starts its own daemon on the same state folder, so four in parallel would conflict.
+- The token isn't here yet, so step 4 is split into 4a (build, push, smoke) and 4b (deploy).
+- Design change, 2026-12-02: Argo CD will watch a deploy branch `zaku-deploy` that only Jenkins writes, instead of Jenkins committing tag bumps to `chore/zaku-cicd`. Reason: with bump commits, a commit with code and YAML goes live in two halves (YAML with old images first, new images about 15 min later), and `helpudoc-app` restarts twice. Discussion in [zaku_deploy_branch_issue.md](zaku_deploy_branch_issue.md). Changes, not committed:
+  - Jenkinsfile: new Decide stage (build only when an image input changed since the live tag, or `FORCE_BUILD`), `BUMP_TAGS` became `WRITE_DEPLOY`, the bump stage became "Write zaku-deploy", and the poll trigger moved into `properties()`.
+  - `application.yaml`: `targetRevision: zaku-deploy`, applied in 4b group C.
+  - Jenkins job: no Poll SCM setting and no excluded regions in the UI.
+  - 4b now has groups A to D: credential, seed `zaku-deploy`, switch Argo CD, turn on `WRITE_DEPLOY`. Two tests: the switch changes no pod, then the first deploy lands as one commit on `zaku-deploy`.
+- Found while rewriting: the old Jenkinsfile called `properties([disableConcurrentBuilds()])`, which would have deleted the Poll SCM trigger set in the job UI after the first run.
+
+Group A (2026-12-03, jumphost): `helm` isn't installed, so group C installs it in `~/bin`. StorageClass `edge-lvm` exists (`local.csi.aliyun.com`, `WaitForFirstConsumer`, so the Jenkins PVC stays Pending until the pod is scheduled). Namespace `jenkins` doesn't exist. The first `cat` of the CA ran on the jumphost, which doesn't have the file. It lives only on the zaku node.
+
+Group A, CA (2026-12-03, zaku node): copied into `buildkitd-config.yaml`. Its CN is `harbor-ca`, not "Untrusted CA" as the Harbor row said before. It's self-signed and valid from 2026-11-12 to 2126-10-19. Check from the laptop with `openssl s_client -connect 10.3.100.105:10043`. Red, without the CA: `Verify return code: 20 (unable to get local issuer certificate)`. Green, with `-CAfile` set to it: `Verify return code: 0 (ok)`, leaf `*.myharbor.com` issued by `harbor-ca`.
+
+Next: 4a group B, commit and push the Jenkins files, then the 4a red test.
