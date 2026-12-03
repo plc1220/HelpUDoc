@@ -401,7 +401,7 @@ Files:
 What the Jenkinsfile does:
 
 - Decide stage: checks out the newest commit on the source branch (`src`). Reads the live tag from the backend image in `50-app.yaml` on `zaku-deploy`. If `git diff` shows no change to the image inputs between the live tag and `src`, the run reuses the live tag and skips the build and smoke stages. Otherwise the tag is `src`. It builds when `zaku-deploy` doesn't exist yet, when the live tag's commit isn't in the checkout, or when the build parameter `FORCE_BUILD` is ticked. Tick it after a Jenkinsfile change to the build itself, because the Jenkinsfile isn't an image input.
-- Build pod: one `moby/buildkit:v0.35.1-rootless` container next to Jenkins' own `jnlp` container. The BuildKit daemon is the container's main process, with `--oci-worker-no-process-sandbox` and seccomp `Unconfined`, which rootless BuildKit needs. The zaku node runs EL8, which has no AppArmor, so there's no AppArmor setting. The container mounts `harbor-push` as its Docker config and the `buildkitd-config` ConfigMap. If rootless fails on zaku's kernel, switch to the privileged image.
+- Build pod: one `moby/buildkit:v0.35.1-rootless` container next to Jenkins' own `jnlp` container. The BuildKit daemon is the container's main process, with `--oci-worker-no-process-sandbox` and seccomp `Unconfined`, which rootless BuildKit needs. The zaku node runs EL8, which has no AppArmor, so there's no AppArmor setting. The container mounts `harbor-push` as its Docker config and the `buildkitd-config` ConfigMap. `SSL_CERT_DIR=/etc/ssl/certs:/etc/buildkit` makes `buildctl` trust `harbor-ca.crt` too, because `buildctl` fetches Harbor's login token itself and doesn't read `buildkitd.toml`. If rootless fails on zaku's kernel, switch to the privileged image.
 - `TAG` is `src` when building, `REG` is `10.3.100.105:10043/helpudoc`.
 - Four parallel `buildctl build` calls against that daemon, with the same Dockerfiles and build args as GKE, all for `linux/amd64`:
   - `backend/Dockerfile.gke` to `helpudoc-backend`
@@ -477,14 +477,29 @@ openssl x509 -in ~/harbor-ca.crt -noout -subject      # expect CN = harbor-ca
 kubectl -n jenkins create configmap buildkitd-config \
   --from-file=buildkitd.toml=/tmp/buildkitd.toml --from-file=harbor-ca.crt=$HOME/harbor-ca.crt
 
-read -rs HARBOR_PUSH_SECRET      # the helpudoc-push secret
-read -rs HARBOR_PULL_SECRET      # the helpudoc-pull secret
-kubectl -n jenkins create secret docker-registry harbor-push \
-  --docker-server=10.3.100.105:10043 --docker-username='robot$helpudoc+helpudoc-push' --docker-password="$HARBOR_PUSH_SECRET"
-kubectl -n jenkins create secret docker-registry harbor-pull \
-  --docker-server=10.3.100.105:10043 --docker-username='robot$helpudoc+helpudoc-pull' --docker-password="$HARBOR_PULL_SECRET"
-unset HARBOR_PUSH_SECRET HARBOR_PULL_SECRET
+# harbor-pull: copy the working one from helpudoc (step 1b), so nothing is typed
+kubectl -n helpudoc get secret harbor-pull -o jsonpath='{.data.\.dockerconfigjson}' | base64 -d > /tmp/pull.json
+kubectl -n jenkins create secret generic harbor-pull --type=kubernetes.io/dockerconfigjson --from-file=.dockerconfigjson=/tmp/pull.json
+rm /tmp/pull.json
+
+# harbor-push: one $ per line
+read -rs P      # paste the helpudoc-push secret, press Enter
+U='robot$helpudoc+helpudoc-push'
+kubectl -n jenkins create secret docker-registry harbor-push --docker-server=10.3.100.105:10043 \
+  --docker-username="$U" \
+  --docker-password="$P"
+unset P U
+
+# check: each line shows the registry, the robot name with its $, and the password length
+for s in harbor-push harbor-pull; do
+  kubectl -n jenkins get secret $s -o jsonpath='{.data.\.dockerconfigjson}' | base64 -d \
+    | python3 -c 'import json,sys; [print(k, v["username"], len(v["password"])) for k,v in json.load(sys.stdin)["auths"].items()]'
+done
+kubectl -n jenkins get pods,pvc
+kubectl -n jenkins get configmap/buildkitd-config secret/harbor-push secret/harbor-pull
 ```
+
+A chat window that renders markdown can read two `$` on one line as a math formula and drop the `$` signs and the spaces between them. That happened on 2026-12-03 (see the BACKLOG). Check that the pasted command still has every `$` before pressing Enter.
 
 Let `helm install` finish on its own, as with Argo CD.
 
@@ -748,4 +763,24 @@ Group A (2026-12-03, jumphost): `helm` isn't installed, so group C installs it i
 
 Group A, CA (2026-12-03, zaku node): saved on the laptop as `~/.secrets/harbor-ca.crt`. The repo is public, so the CA stays out of git (decided 2026-12-03). `buildkitd-config.yaml` became `buildkitd.toml`, and group C creates the ConfigMap by hand from both files. Neither the CA nor the old file was ever pushed. Its CN is `harbor-ca`, not "Untrusted CA" as the Harbor row said before. It's self-signed and valid from 2026-11-12 to 2126-10-19. Check from the laptop with `openssl s_client -connect 10.3.100.105:10043`. Red, without the CA: `Verify return code: 20 (unable to get local issuer certificate)`. Green, with `-CAfile` set to it: `Verify return code: 0 (ok)`, leaf `*.myharbor.com` issued by `harbor-ca`.
 
-Next: 4a group B, commit and push the Jenkins files, then the 4a red test.
+Group B (2026-12-03, laptop): pushed `5ca69ece` (docs), `b47bcced` (Jenkinsfile, `jenkins/values.yaml`, `jenkins/buildkitd.toml`) and `5b0e2738` (docs). `application.yaml` with `targetRevision: zaku-deploy` stays uncommitted until 4b.
+
+Test 4a, red (2026-12-03, jumphost, `SHA=5b0e2738`): all four images answer `NOT_FOUND: artifact helpudoc/helpudoc-<name>:5b0e2738… not found`. The app's agent image is `10.3.100.105:10043/helpudoc/helpudoc-agent:c5108e6f…`.
+
+Group C (2026-12-03, jumphost):
+
+- Helm v4.3.2 in `~/bin`.
+- Helm release `jenkins`, chart `jenkins/jenkins` 5.14.8, namespace `jenkins`, values from `5b0e2738`. Status `deployed`, revision 1, installed 03:31 UTC. `rollout status sts/jenkins` finished.
+
+- ConfigMap `buildkitd-config` created from `buildkitd.toml` at `5b0e2738` and `~/harbor-ca.crt` on the jumphost (`openssl` prints `subject=CN=harbor-ca`).
+- First try at the secrets was wrong. The command as pasted had lost both `$` signs and the space between them: `--docker-username='robothelpudoc+helpudoc-push'--docker-password="HARBOR_PUSH_SECRET"`. The chat window had read the text between the two `$` as a math formula. Kubernetes accepted it, so both secrets held a wrong username and no real password. The group C commands now copy `harbor-pull` from `helpudoc` and keep one `$` per line, with a check that prints the username and password length.
+- The check `kubectl get pods,pvc,configmap/...,secret/...` failed with `arguments in resource/name form may not have more than one slash`. kubectl doesn't mix a type list with type/name pairs. Split into two commands.
+
+- Second try: deleted both. Copied `harbor-pull` from `helpudoc`, and created `harbor-push` with one `$` per line. Check: `10.3.100.105:10043 robot$helpudoc+helpudoc-push 32` and `10.3.100.105:10043 robot$helpudoc+helpudoc-pull 32`.
+- End of group C: `jenkins-0` `2/2 Running`, PVC `jenkins` `Bound`, 8Gi on `edge-lvm`. ConfigMap `buildkitd-config` with 2 keys, secrets `harbor-push` and `harbor-pull` of type `kubernetes.io/dockerconfigjson`.
+
+Group D (2026-12-03): Jenkins credential `vite-google-client-id` added. The UI opens on the laptop through one command, `ssh -L 8081:localhost:8081 cmuser@<jumphost> 'kubectl -n jenkins port-forward svc/jenkins 8081:8080'`, because the laptop can't reach the cluster API.
+
+Group D, job and first build (2026-12-03): job `helpudoc-zaku` created. Build 1 at `5b0e2738` failed. The image build itself finished, then the push failed with `failed to fetch oauth token: Post "https://10.3.100.105:10043/service/token": tls: failed to verify certificate: x509: certificate signed by unknown authority`. Before a push, BuildKit gets a login token from Harbor, and the client `buildctl` does that fetch, not the daemon (log line `[auth] helpudoc/helpudoc-frontend:pull,push token for 10.3.100.105:10043`). `buildctl` only trusts the system CAs, so the `ca` setting in `buildkitd.toml` didn't help it. Fix: env `SSL_CERT_DIR=/etc/ssl/certs:/etc/buildkit` on the `buildkit` container in the Jenkinsfile. Go programs then trust the system CAs plus `harbor-ca.crt`. This is the red result for the fix. The GitHub token had nothing to do with it, because 4a never writes to GitHub.
+
+Next: push the Jenkinsfile fix. The poll starts build 2 within 5 minutes. Then the 4a green test at the new commit.
