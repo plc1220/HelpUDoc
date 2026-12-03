@@ -10,7 +10,8 @@ spec:
   project: default
   source:
     repoURL: https://github.com/plc1220/HelpUDoc.git
-    targetRevision: chore/zaku-cicd
+    # Only Jenkins writes this branch. See docs/zaku_CICD.md step 4b.
+    targetRevision: zaku-deploy
     path: infra/zaku/k8s
     directory:
       # The CronJob waits for zaku_steps.md step 7 (hand run, timezone check).

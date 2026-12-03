@@ -538,18 +538,18 @@ B. Laptop: create `zaku-deploy` with only `infra/zaku/k8s`, exactly as it is on 
 
 ```bash
 git fetch origin
-SRC=$(git rev-parse origin/chore/zaku-cicd)
-WT=$(mktemp -d)
-git worktree add --detach "$WT" "$SRC"
-git -C "$WT" switch --orphan zaku-deploy
-git -C "$WT" checkout "$SRC" -- infra/zaku/k8s
-git -C "$WT" commit -qm "deploy: seed from chore/zaku-cicd $(echo "$SRC" | cut -c1-8)"
-git -C "$WT" push origin zaku-deploy
-git worktree remove "$WT"
+git rev-parse --short=8 origin/chore/zaku-cicd      # the source commit, used in the message below
+git worktree add --detach /tmp/zaku-deploy origin/chore/zaku-cicd
+cd /tmp/zaku-deploy
+git switch --orphan zaku-deploy
+git checkout origin/chore/zaku-cicd -- infra/zaku/k8s
+git commit -qm "deploy: seed from chore/zaku-cicd <short sha from above>"
+git push origin zaku-deploy
+cd -
+git worktree remove /tmp/zaku-deploy
 
-git ls-tree -r --name-only zaku-deploy | cut -d/ -f1-3 | sort -u   # expect: infra/zaku/k8s
-git diff --stat "$SRC" zaku-deploy -- infra/zaku/k8s              # expect: no output
-git rev-parse zaku-deploy                                          # the seed sha, for group C
+git ls-tree -r --name-only origin/zaku-deploy | cut -d/ -f1-3 | sort -u           # expect: infra/zaku/k8s
+git diff --stat origin/chore/zaku-cicd origin/zaku-deploy -- infra/zaku/k8s       # expect: no output
 ```
 
 C. Jumphost: point Argo CD at `zaku-deploy`. `SHA` is any pushed commit that has the new `application.yaml`.
@@ -633,7 +633,7 @@ Progress log, updated at the end of every step. Nothing is committed yet.
 | 1. Harbor gate | Done | 2026-12-01 |
 | 2. Argo CD | Done | 2026-12-02 |
 | 3. Switch to Harbor | Done | 2026-12-02 |
-| 4. Jenkins | 4a group A done. Files ready, not committed. Token received, not yet in Jenkins (4b) | 2026-12-03 |
+| 4. Jenkins | 4a done. 4b group A done (token in Jenkins). Next 4b group B | 2026-12-03 |
 | 5. Clean up | To do | |
 
 ### Step 0. Branch and plan (done 2026-12-01)
@@ -789,4 +789,25 @@ Check (2026-12-03, jumphost, `sha256sum /usr/local/bin/officecli` in a pod from 
 
 Fix: `agent/Dockerfile.gke` runs `OFFICECLI_SKIP_UPDATE=1 officecli --version` in the install step. The changed command also invalidates the bad cached layer in Harbor. GKE has the same bug, hidden by its layer cache. Its next build without cache would ship the newest OfficeCLI too. The images tagged `d78d7209` stay in Harbor and were never deployed.
 
-Next: push the Dockerfile fix. Build 3 is the green test: Smoke passes and the build ends `Finished: SUCCESS`. Then the 4a green test at its commit.
+Build 3 at `0a3e20c8` (2026-12-03): pushed `32ebec35` (Dockerfile fix) and `0a3e20c8` (docs). Green for the OfficeCLI fix: `officecli --version` prints `1.0.143`, `smoke_officecli.py` prints `"status":"ok"` with docx, xlsx and pptx, `smoke_office_preview.py` prints `"office_preview": "ok"`, the sandbox `docx` import passes, `Finished: SUCCESS`.
+
+Test 4a, green (2026-12-03, jumphost, `SHA=0a3e20c8`):
+
+| Image | Digest |
+|---|---|
+| `helpudoc-backend` | `sha256:412c46c6…` |
+| `helpudoc-frontend` | `sha256:3174a78a…` |
+| `helpudoc-agent` | `sha256:67d477bc…` |
+| `helpudoc-inline-sandbox` | `sha256:a24054cb…` |
+
+The app's agent image is still `…:c5108e6f…`, so nothing was deployed. 4a is done.
+
+Notes:
+
+- Each `Running on helpudoc-zaku-<build>-…` line in the log is a temporary agent pod in namespace `jenkins`, one per `podTemplate` in the Jenkinsfile: the build pod (`jnlp` and `buildkit`), the smoke pod (`jnlp`, `agent` and `sandbox`) and, from 4b, the write pod (`jnlp`). Jenkins deletes each pod when its block ends. `kubectl -n jenkins get pods -o wide` shows them only while a build runs.
+
+4b group A (2026-12-03): Jenkins credential `github-helpudoc` added, kind "Username with password", the token from the senior.
+
+The 4b group B commands now use a fixed worktree path and one `$` per line, because two `$` on one line got mangled in chat (see group C above).
+
+Next: 4b group B, seed `zaku-deploy`, then commit `application.yaml`.
