@@ -18,6 +18,7 @@ The goal is a pipeline that runs entirely inside zaku. Jenkins builds the images
 | Deploy branch | Argo CD watches branch `zaku-deploy`, which only Jenkins writes. Each commit there is `infra/zaku/k8s` from one source commit with the image tags filled in, so code and YAML go live together. Jenkins never commits to the source branch. Replaces the earlier plan of tag-bump commits on the source branch. Discussion: [zaku_deploy_branch_issue.md](zaku_deploy_branch_issue.md) | 2026-12-02 |
 | Branch | All CI/CD work happens on `chore/zaku-cicd`, a branch from `chore/adapt-zaku`. Argo CD and Jenkins track it until it merges, then `master`. `master` has no branch protection, so Jenkins can push there. Push the branch to GitHub before step 2, because Argo CD and Jenkins read from GitHub, not from the laptop | 2026-12-01 |
 | Order | Harbor, then Argo CD, then the switch to Harbor, then Jenkins | 2026-12-01 |
+| Harbor CA | Not in git, because the repo is public. BuildKit gets it from the hand-made ConfigMap `buildkitd-config` in `jenkins`. Only `buildkitd.toml` is in git | 2026-12-03 |
 
 ## What exists today
 
@@ -393,7 +394,7 @@ The GitHub token comes later, so step 4 has two parts. In 4a, Jenkins builds, pu
 Files:
 
 - `infra/zaku/cicd/jenkins/values.yaml`, values for the `jenkins/jenkins` Helm chart `5.14.8` (Jenkins 2.580.3). Its only setting is `persistence.storageClass: edge-lvm`. `edge-lvm` isn't the default StorageClass, so without this setting the controller PVC stays Pending. The chart's default plugins (Kubernetes, Pipeline, Git, Configuration as Code) bring in Credentials Binding too.
-- `infra/zaku/cicd/jenkins/buildkitd-config.yaml`, a ConfigMap `buildkitd-config` in `jenkins` with `buildkitd.toml` and ZStack's CA (a copy of `/etc/containerd/certs.d/10.3.100.105:10043/ca.crt` from the node). `buildkitd.toml` sets `ca = [...]` for `10.3.100.105:10043`, so BuildKit checks Harbor's certificate the same way containerd does.
+- `infra/zaku/cicd/jenkins/buildkitd.toml` sets `ca = [...]` for `10.3.100.105:10043`, so BuildKit checks Harbor's certificate the same way containerd does. It goes into a hand-made ConfigMap `buildkitd-config` in `jenkins`, together with ZStack's CA `harbor-ca.crt` (a copy of `/etc/containerd/certs.d/10.3.100.105:10043/ca.crt` from the node). The CA stays out of git, decided 2026-12-03. The laptop keeps a copy in `~/.secrets/harbor-ca.crt`.
 - `infra/zaku/cicd/Jenkinsfile`, a scripted pipeline. It follows the build step of `deploy-gke.yml` with the registry swapped.
 - `infra/zaku/cicd/argocd/application.yaml`, `targetRevision: zaku-deploy`. Applied in 4b group C, not before.
 
@@ -416,6 +417,7 @@ What the Jenkinsfile does:
 
 You create these secrets and credentials by hand. They don't go in git.
 
+- ConfigMap `buildkitd-config` in `jenkins`, with `buildkitd.toml` from git and `harbor-ca.crt` from the node. The build container mounts it at `/etc/buildkit`.
 - Secret `harbor-push` in `jenkins`, docker-registry type, `helpudoc-push` robot. The build container mounts it as its Docker config.
 - Secret `harbor-pull` in `jenkins`, docker-registry type, `helpudoc-pull` robot, for the smoke-test pod.
 - Jenkins credential `vite-google-client-id`, kind "Secret text", the value of `GOOGLE_OAUTH_CLIENT_ID` from `env/prod/config.env`.
@@ -442,7 +444,7 @@ A. Copy ZStack's CA. On the zaku node as root:
 cat /etc/containerd/certs.d/10.3.100.105:10043/ca.crt
 ```
 
-Paste it into `harbor-ca.crt` in `buildkitd-config.yaml`, in place of `REPLACE_WITH_CA_FROM_NODE`, indented 4 spaces. On the jumphost, check for Helm:
+Save it on the laptop as `~/.secrets/harbor-ca.crt`, not in the repo. On the jumphost, check for Helm:
 
 ```bash
 which helm && helm version
@@ -467,7 +469,13 @@ curl -fsSL "$RAW/jenkins/values.yaml" -o /tmp/jenkins-values.yaml
 kubectl -n jenkins rollout status sts/jenkins --timeout=15m
 kubectl -n jenkins get pods,pvc      # expect jenkins-0 2/2 Running, PVC Bound on edge-lvm
 
-kubectl apply -f "$RAW/jenkins/buildkitd-config.yaml"
+curl -fsSL "$RAW/jenkins/buildkitd.toml" -o /tmp/buildkitd.toml
+cat > ~/harbor-ca.crt <<'EOF'
+<paste ~/.secrets/harbor-ca.crt from the laptop>
+EOF
+openssl x509 -in ~/harbor-ca.crt -noout -subject      # expect CN = harbor-ca
+kubectl -n jenkins create configmap buildkitd-config \
+  --from-file=buildkitd.toml=/tmp/buildkitd.toml --from-file=harbor-ca.crt=$HOME/harbor-ca.crt
 
 read -rs HARBOR_PUSH_SECRET      # the helpudoc-push secret
 read -rs HARBOR_PULL_SECRET      # the helpudoc-pull secret
@@ -588,7 +596,7 @@ kubectl -n helpudoc get sa default -o jsonpath='{.imagePullSecrets[*].name}{"\n"
 | `infra/zaku/k8s/49-skill-sandbox.yaml` | Admission prefix, pull secret | 3, 5 |
 | `infra/zaku/k8s/00-namespace.yaml` | Pull secret | 3, 5 |
 | `infra/zaku/cicd/jenkins/values.yaml` | New | 4 |
-| `infra/zaku/cicd/jenkins/buildkitd-config.yaml` | New | 4 |
+| `infra/zaku/cicd/jenkins/buildkitd.toml` | New. The CA isn't in git | 4 |
 | `infra/zaku/cicd/Jenkinsfile` | New | 4 |
 | `infra/zaku/README.md` | New. Day-to-day operation: chart versions, hand-made secrets, Jenkins job settings, rollback, opening each UI | 4 |
 | `docs/zaku_steps.md` | Fix the Registry row and decision, link step 8 to this doc, add open items for the Harbor certificate and the GitHub token | 1 |
@@ -725,7 +733,7 @@ Group C (2026-12-02): pushed `f15e9c09` (docs) and `12356ce3` (switch). Argo CD 
 
 Changes so far:
 
-- Repo, not committed: `infra/zaku/cicd/jenkins/values.yaml`, `infra/zaku/cicd/jenkins/buildkitd-config.yaml` (CA still a placeholder) and `infra/zaku/cicd/Jenkinsfile` with `BUMP_TAGS = false`.
+- Repo, not committed: `infra/zaku/cicd/jenkins/values.yaml`, `infra/zaku/cicd/jenkins/buildkitd.toml` (was `buildkitd-config.yaml` with the CA inside, see group A) and `infra/zaku/cicd/Jenkinsfile` with `BUMP_TAGS = false`.
 - Versions picked on 2026-12-02: chart `jenkins/jenkins` 5.14.8 (Jenkins 2.580.3), `moby/buildkit:v0.35.1-rootless`.
 - The plan's four `buildctl-daemonless.sh` calls became one BuildKit daemon per build pod with four `buildctl` clients. Each `buildctl-daemonless.sh` starts its own daemon on the same state folder, so four in parallel would conflict.
 - The token isn't here yet, so step 4 is split into 4a (build, push, smoke) and 4b (deploy).
@@ -738,6 +746,6 @@ Changes so far:
 
 Group A (2026-12-03, jumphost): `helm` isn't installed, so group C installs it in `~/bin`. StorageClass `edge-lvm` exists (`local.csi.aliyun.com`, `WaitForFirstConsumer`, so the Jenkins PVC stays Pending until the pod is scheduled). Namespace `jenkins` doesn't exist. The first `cat` of the CA ran on the jumphost, which doesn't have the file. It lives only on the zaku node.
 
-Group A, CA (2026-12-03, zaku node): copied into `buildkitd-config.yaml`. Its CN is `harbor-ca`, not "Untrusted CA" as the Harbor row said before. It's self-signed and valid from 2026-11-12 to 2126-10-19. Check from the laptop with `openssl s_client -connect 10.3.100.105:10043`. Red, without the CA: `Verify return code: 20 (unable to get local issuer certificate)`. Green, with `-CAfile` set to it: `Verify return code: 0 (ok)`, leaf `*.myharbor.com` issued by `harbor-ca`.
+Group A, CA (2026-12-03, zaku node): saved on the laptop as `~/.secrets/harbor-ca.crt`. The repo is public, so the CA stays out of git (decided 2026-12-03). `buildkitd-config.yaml` became `buildkitd.toml`, and group C creates the ConfigMap by hand from both files. Neither the CA nor the old file was ever pushed. Its CN is `harbor-ca`, not "Untrusted CA" as the Harbor row said before. It's self-signed and valid from 2026-11-12 to 2126-10-19. Check from the laptop with `openssl s_client -connect 10.3.100.105:10043`. Red, without the CA: `Verify return code: 20 (unable to get local issuer certificate)`. Green, with `-CAfile` set to it: `Verify return code: 0 (ok)`, leaf `*.myharbor.com` issued by `harbor-ca`.
 
 Next: 4a group B, commit and push the Jenkins files, then the 4a red test.
