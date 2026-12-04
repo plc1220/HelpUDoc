@@ -1,6 +1,7 @@
 import json
 
 import httpx
+from langchain_core.messages import HumanMessage, SystemMessage
 
 from helpudoc_agent.configuration import ZenovaConfig
 from helpudoc_agent.zenova_chat import create_zenova_chat_model
@@ -46,4 +47,28 @@ def test_streamed_reasoning_and_tool_call_come_out() -> None:
     assert {"type": "reasoning", "reasoning": "User wants weather."} in merged.content_blocks
     assert merged.tool_calls == [
         {"name": "get_weather", "args": {"city": "Kuala Lumpur"}, "id": "chatcmpl-tool-b53edcfe543c1681", "type": "tool_call"}
+    ]
+
+
+def test_system_messages_are_merged_into_one_first_message() -> None:
+    # Qwen's chat template rejects a system message anywhere but first: the gateway answers
+    # 400 LLM_UPSTREAM_CLIENT_ERROR. The agent sends its prompt plus a [Host time] system message.
+    sent = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=_sse_body())
+
+    config = ZenovaConfig(base_url="http://gateway.test/v1", chat_model=MODEL, api_key="test-key")
+    model = create_zenova_chat_model(config, http_client=httpx.Client(transport=httpx.MockTransport(handler)))
+    list(model.stream([
+        SystemMessage(content=[{"type": "text", "text": "agent prompt"}]),
+        SystemMessage(content="host time"),
+        HumanMessage(content="hi"),
+        SystemMessage(content="gate"),
+    ]))
+
+    assert sent[0]["messages"] == [
+        {"role": "system", "content": "agent prompt\n\nhost time\n\ngate"},
+        {"role": "user", "content": "hi"},
     ]

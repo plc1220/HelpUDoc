@@ -520,7 +520,9 @@ class AgentRegistry:
             or context_payload.get("allow_script_runner")
             or context_payload.get("allowScriptRunner")
         )
-        system_prompt = GENERAL_SYSTEM_PROMPT
+        # Without this the model guesses its identity from tool text (e.g. "Gemini's built-in search").
+        running_model = self.settings.zenova.chat_model if mode == "qwen-3.8" else model_name
+        system_prompt = f"{GENERAL_SYSTEM_PROMPT}\n\nYou are running on the model `{running_model}`."
         if (
             workspace_state.context.get("workspace_mode") == "published_read_only"
             or workspace_state.context.get("can_write_workspace") is False
