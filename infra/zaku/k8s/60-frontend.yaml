@@ -15,7 +15,7 @@ spec:
     spec:
       containers:
         - name: frontend
-          image: 10.3.100.105:10043/helpudoc/helpudoc-frontend:d4b06b4f4ad0207814f6f5b8296c7a035b26ca99
+          image: 10.3.100.105:10043/helpudoc/helpudoc-frontend:97c2ac49bc40555bac94ea4ff2b520c676268ecc
           imagePullPolicy: Always
           ports:
             - containerPort: 80
