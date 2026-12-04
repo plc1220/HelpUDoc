@@ -56,7 +56,8 @@ async def stream_zenova_image(
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> AsyncIterator[Dict[str, Any]]:
     """Yield HelpUDoc stream events for one image generation."""
-    yield {"type": "progress", "phase": "generating_image", "label": "Generating image", "status": "running"}
+    step = {"type": "progress", "phase": "generating_image", "label": "Generating image"}
+    yield {**step, "status": "running"}
     task = asyncio.create_task(generate_zenova_image(config, prompt, transport=transport))
     try:
         while not (await asyncio.wait({task}, timeout=KEEPALIVE_SECONDS))[0]:
@@ -64,6 +65,7 @@ async def stream_zenova_image(
         image_bytes = task.result()
     except Exception as exc:  # noqa: BLE001 - reported to the user as a failed run
         logger.warning("Zenova image generation failed: %s", exc)
+        yield {**step, "status": "error"}
         yield {"type": "done", "status": "failed", "error": f"Image generation failed: {exc}"}
         return
     finally:
@@ -74,4 +76,6 @@ async def stream_zenova_image(
     (workspace_root / filename).write_bytes(image_bytes)
     yield _workspace_files_changed_event(workspace_id, [{"path": filename}])
     yield {"type": "token", "content": f"Generated `{filename}`.", "role": "assistant"}
+    # The UI spins a "running" step until a later progress event settles it.
+    yield {**step, "status": "completed"}
     yield {"type": "done", "status": "completed"}

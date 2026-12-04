@@ -38,3 +38,5 @@ def test_image_is_saved_and_stream_ends_done(tmp_path) -> None:
     assert len(saved) == 1
     assert saved[0].read_bytes() == PNG_BYTES
     assert events[-1] == {"type": "done", "status": "completed"}
+    # The UI spins a "running" step until a later progress event settles it.
+    assert events[-2]["type"] == "progress" and events[-2]["status"] == "completed"
