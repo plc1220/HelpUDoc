@@ -39,6 +39,23 @@ class ChatZenova(ChatOpenAI):
             generation_chunk.message.response_metadata["model_provider"] = "zenova"
         return generation_chunk
 
+    def _get_request_payload(self, input_: Any, *, stop: list[str] | None = None, **kwargs: Any) -> dict:
+        """Merge every system message into one first message.
+
+        Qwen's chat template rejects a system message anywhere but first, and the
+        agent sends several (its prompt, [Host time], middleware instructions).
+        """
+        payload = super()._get_request_payload(input_, stop=stop, **kwargs)
+        messages = payload.get("messages") or []
+        system = [m for m in messages if m.get("role") == "system"]
+        if len(system) > 1 or (system and messages[0] is not system[0]):
+            text = "\n\n".join(
+                m["content"] if isinstance(m["content"], str) else "".join(b.get("text", "") for b in m["content"])
+                for m in system
+            )
+            payload["messages"] = [{"role": "system", "content": text}] + [m for m in messages if m.get("role") != "system"]
+        return payload
+
 
 def create_zenova_chat_model(config: ZenovaConfig, **kwargs: Any) -> ChatZenova:
     if not config.base_url or not config.chat_model:
