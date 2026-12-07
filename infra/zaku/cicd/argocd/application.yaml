@@ -13,9 +13,6 @@ spec:
     # Only Jenkins writes this branch. See docs/zaku_CICD.md step 4b.
     targetRevision: zaku-deploy
     path: infra/zaku/k8s
-    directory:
-      # The CronJob waits for zaku_steps.md step 7 (hand run, timezone check).
-      exclude: 52-daily-reflection-cron.yaml
   destination:
     server: https://kubernetes.default.svc
     namespace: helpudoc
