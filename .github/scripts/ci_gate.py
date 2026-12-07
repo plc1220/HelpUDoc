@@ -10,6 +10,7 @@ JOB_FILTERS = {
     "backend-test": "backend",
     "calendar-review-tests": "backend",
     "frontend": "frontend",
+    "xlsx-preview": "spreadsheet",
     "python-agent": "agent",
     "docker-backend": "backend",
     "docker-frontend": "frontend",

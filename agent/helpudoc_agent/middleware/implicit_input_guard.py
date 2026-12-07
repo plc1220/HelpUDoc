@@ -7,9 +7,10 @@ from html import escape
 from typing import Any
 
 from langchain.agents.middleware.types import AgentMiddleware, AgentState, hook_config
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage
 from langgraph.runtime import Runtime
 
+from helpudoc_agent.message_provenance import interaction_retry_message
 from helpudoc_agent.interaction_workflows import (
     DEFAULT_FRONTEND_SLIDES_STYLE_CHOICES,
     FRONTEND_SLIDES_INTERACTION_GATE_IDS,
@@ -747,7 +748,7 @@ class ImplicitInputGuardMiddleware(AgentMiddleware):
                     "calling workflow_action with real generated HTML preview artifacts."
                 )
             return {
-                "messages": [HumanMessage(content=_frontend_slides_gate_loopback_instruction(
+                "messages": [interaction_retry_message(_frontend_slides_gate_loopback_instruction(
                     missing_gate,
                     assistant_text,
                 ))],
@@ -815,7 +816,7 @@ class ImplicitInputGuardMiddleware(AgentMiddleware):
             return None
 
         return {
-            "messages": [HumanMessage(content=loopback_instruction)],
+            "messages": [interaction_retry_message(loopback_instruction)],
             "jump_to": "model",
             "implicit_retry": True,
         }

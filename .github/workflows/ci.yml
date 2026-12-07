@@ -17,6 +17,7 @@ jobs:
       backend: ${{ steps.filter.outputs.backend }}
       frontend: ${{ steps.filter.outputs.frontend }}
       agent: ${{ steps.filter.outputs.agent }}
+      spreadsheet: ${{ steps.filter.outputs.spreadsheet }}
       oss: ${{ steps.filter.outputs.oss }}
     steps:
       - uses: actions/checkout@v5
@@ -61,6 +62,19 @@ jobs:
               - 'infra/env/**'
               - 'env/**'
               - '.github/workflows/ci.yml'
+            # XLSX preview renderer, parser and fixtures (issue #106).
+            spreadsheet:
+              - 'frontend/src/components/FileRenderer.tsx'
+              - 'frontend/src/components/SpreadsheetPreview.*'
+              - 'frontend/src/utils/spreadsheetPreview.ts'
+              - 'frontend/tests/spreadsheetPreview.test.ts'
+              - 'frontend/e2e/xlsx-preview-local.spec.ts'
+              - 'frontend/e2e/fixtures/xlsx*'
+              - 'frontend/playwright.xlsx.config.ts'
+              - 'frontend/package.json'
+              - 'frontend/package-lock.json'
+              - '.github/workflows/ci.yml'
+              - '.github/scripts/ci_gate.py'
             oss:
               - 'infra/oss/**'
               - 'infra/postgres-init/**'
@@ -82,6 +96,8 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+      - name: Test OSS image policy
+        run: python3 infra/oss/test_image_policy.py
       - name: Validate resolved OSS Compose configuration and images
         run: ./infra/oss/check-compose.sh
 
@@ -92,6 +108,18 @@ jobs:
       (github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main'))
       || needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: helpudoc_archive_test
+          POSTGRES_USER: archive_test
+          POSTGRES_PASSWORD: synthetic-test-only
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U archive_test -d helpudoc_archive_test"
+          --health-interval 5s --health-timeout 5s --health-retries 12
     defaults:
       run:
         working-directory: backend
@@ -106,6 +134,17 @@ jobs:
       - run: npm run typecheck
       - run: npm run validate:env
       - run: npm test
+      - name: Two-member Team Chat archive privacy
+        env:
+          RUN_TEAM_CHAT_ARCHIVE_TEST: '1'
+          DATABASE_URL: postgres://archive_test:synthetic-test-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/helpudoc_archive_test
+          DATABASE_SSL: 'false'
+          NODE_ENV: test
+          AGENT_JWT_SECRET: archive-test-signing-key-not-for-production
+        run: >-
+          node -r ts-node/register/transpile-only -r tsconfig-paths/register
+          --test --test-name-pattern='conversation archive keeps private history'
+          tests/workspaceTeamChatContext.integration.test.ts
 
   calendar-review-tests:
     name: Calendar review follow-up acceptance
@@ -138,6 +177,43 @@ jobs:
         env:
           # Match the successful frontend image build's heap budget.
           NODE_OPTIONS: --max-old-space-size=6144
+
+  xlsx-preview:
+    name: XLSX preview tests
+    needs: [changes]
+    if: >
+      (github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main'))
+      || needs.changes.outputs.spreadsheet == 'true'
+    # Playwright 1.58 can't install Chromium on ubuntu-latest (26.04) yet.
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          # node --experimental-strip-types needs Node 22.6 or newer.
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - name: Parser unit tests
+        run: node --experimental-strip-types --test tests/spreadsheetPreview.test.ts
+      - name: Browser tests (read-only preview)
+        env:
+          CI: "true"
+          XLSX_E2E_REQUIRED: "1"
+        run: npx playwright test -c playwright.xlsx.config.ts
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xlsx-preview-test-results
+          path: |
+            frontend/test-results
+            frontend/playwright-report
+          retention-days: 7
 
   python-agent:
     name: Python agent smoke and core tests
@@ -176,7 +252,20 @@ jobs:
             agent/tests/test_team_thread_history_tool.py \
             agent/tests/test_tool_guard_schema.py \
             agent/tests/test_prompt_suggestions.py \
-            tests/office
+            agent/tests/test_langfuse_handler.py \
+            agent/tests/test_run_checkpoints.py \
+            agent/tests/test_empty_reply.py \
+            agent/tests/test_attachment_errors.py \
+            tests/office \
+            tests/test_agent_main.py \
+            tests/test_summary_trigger_tokens.py \
+            tests/test_conversation_summarization.py \
+            tests/test_read_file_document_routing.py \
+            tests/test_search_workspace.py \
+            agent/tests/test_search_limit.py \
+            agent/tests/test_work_limit.py \
+            agent/tests/test_sheet_ranges.py \
+            agent/tests/test_written_tool_call.py
 
   docker-backend:
     name: Docker build validation (backend)
@@ -272,6 +361,7 @@ jobs:
       - backend-test
       - calendar-review-tests
       - frontend
+      - xlsx-preview
       - python-agent
       - docker-backend
       - docker-frontend

@@ -35,6 +35,20 @@ class GateTests(unittest.TestCase):
         del needs["docker-agent"]
         self.assertTrue(failures(needs, "pull_request", "refs/pull/1/merge"))
 
+    def test_required_xlsx_preview_cannot_skip_fail_cancel_or_be_missing(self):
+        self.assertEqual(failures(results(frontend="true", spreadsheet="true"), "pull_request", "refs/pull/1/merge"), [])
+        for result in ["skipped", "failure", "cancelled", None]:
+            with self.subTest(result=result):
+                needs = results(frontend="true", spreadsheet="true")
+                needs["xlsx-preview"]["result"] = result
+                self.assertTrue(failures(needs, "pull_request", "refs/pull/1/merge"))
+        needs = results(frontend="true", spreadsheet="true")
+        del needs["xlsx-preview"]
+        self.assertTrue(failures(needs, "pull_request", "refs/pull/1/merge"))
+
+    def test_unrelated_frontend_pr_can_skip_xlsx_preview(self):
+        self.assertEqual(failures(results(frontend="true"), "pull_request", "refs/pull/1/merge"), [])
+
     def test_path_detection_failure_cancellation_and_skip_fail_gate(self):
         for result in ["failure", "cancelled", "skipped", None]:
             with self.subTest(result=result):
