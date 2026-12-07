@@ -15,7 +15,15 @@ from langgraph.config import get_config
 from langgraph.runtime import Runtime
 
 from helpudoc_agent.interaction_contract import next_pending_gate
-from helpudoc_agent.run_work import mark_stopped, remaining_steps
+from helpudoc_agent.run_work import (
+    PYTHON_MODES,
+    PYTHON_TOOL,
+    block_tool,
+    mark_stopped,
+    python_tool_scope,
+    remaining_steps,
+    tool_blocked,
+)
 from helpudoc_agent.written_tool_call import WrittenToolCallError, is_written_tool_call
 
 logger = logging.getLogger(__name__)
@@ -49,6 +57,80 @@ _STOP_TEXT = (
     "[Lumo system note] Your last {n} searches found nothing, so searching is over for this request. Answer "
     "the user's latest message now from what you have read. Say clearly what was not found. Do not invent it."
 )
+
+
+# Stop repeated failures in one Python execution mode without losing the other mode.
+PYTHON_FAILURES_OFF = 2
+PYTHON_FAILURES_STOP = 4
+_PYTHON_OFF_TEXT = (
+    "[Lumo system note] {mode} failed {n} times in a row ({code}), so it is off for the rest of this "
+    "request. {next_step} Use the document tools or what you have read, and tell the user what Python "
+    "was needed for if it matters."
+)
+_PYTHON_STOP_TEXT = (
+    "[Lumo system note] Python is off for this request. Answer the user's latest message now from what "
+    "you have. Say what could not be done without it. Do not invent anything."
+)
+_CORRECTABLE_PYTHON_ERRORS = {
+    "SKILL_NOT_LOADED",
+    "SKILL_SANDBOX_REQUEST_INVALID",
+    "INLINE_INPUT_LIMIT_EXCEEDED",
+    "INLINE_INPUT_PATH_HINT",
+    "INLINE_INPUT_TOO_LARGE",
+    "INLINE_SOURCE_TOO_LARGE",
+    "INLINE_TIMEOUT_TOO_LARGE",
+    "INLINE_WORKSPACE_UNAVAILABLE",
+}
+
+
+def _tool_error_code(message: ToolMessage) -> str:
+    content = message.content if isinstance(message.content, str) else ""
+    if not content.lstrip().startswith("{"):
+        return ""
+    try:
+        result = json.loads(content)
+    except ValueError:
+        return ""
+    if not isinstance(result, dict) or result.get("status") != "error":
+        return ""
+    code = str(result.get("errorCode") or "TOOL_FAILED")
+    return "" if code in _CORRECTABLE_PYTHON_ERRORS else code
+
+
+def _python_tool_scopes(tools: Any) -> tuple[str | None, ...]:
+    tool = next((item for item in tools if getattr(item, "name", None) == PYTHON_TOOL), None)
+    if tool is None:
+        return ()
+    return tuple(mode for mode in PYTHON_MODES if mode in tool.args) or (None,)
+
+
+def python_failures_in_a_row(messages: Any) -> dict[str | None, tuple[int, str]]:
+    """Count failures by execution mode in the current turn's last Python failure streak."""
+    messages = messages or []
+    latest_user = next(
+        (
+            i for i in range(len(messages) - 1, -1, -1)
+            if isinstance(messages[i], HumanMessage) and not is_nudge(messages[i])
+        ),
+        -1,
+    )
+    failures: dict[str | None, tuple[int, str]] = {}
+    calls: dict[str, str | None] = {}
+    for message in messages[latest_user + 1:]:
+        if isinstance(message, AIMessage):
+            calls = {
+                call["id"]: python_tool_scope(call["args"])
+                for call in message.tool_calls
+                if call["name"] == PYTHON_TOOL and call.get("id")
+            }
+        elif isinstance(message, ToolMessage) and message.name not in _PLANNING_TOOLS:
+            code = _tool_error_code(message) if message.name == PYTHON_TOOL else ""
+            if not code or message.tool_call_id not in calls:
+                failures.clear()
+                continue
+            scope = calls[message.tool_call_id]
+            failures[scope] = (failures.get(scope, (0, ""))[0] + 1, code)
+    return failures
 
 
 # Graph steps left before the run would fail. One model call with its tools takes about eight.
@@ -122,11 +204,13 @@ def _without_tool_calls(response: Any) -> Any:
     return response
 
 
-_FALLBACK_TEXT = (
+_SEARCH_FALLBACK = (
     "I stopped because repeated searches found nothing, and I could not complete the answer. The values I "
     "searched for do not appear to be in the files I checked. Please check the value, or tell me which file "
     "to use, and I will continue from there."
 )
+_PYTHON_FALLBACK = "Python failed repeatedly, so I could not finish this request."
+_WORK_LIMIT_FALLBACK = "I reached the work limit before I could finish this request."
 _PLAIN_RESULT_CHARS = 8000
 _PLAIN_TOTAL_CHARS = 120_000
 _PLAIN_TRIES = 2
@@ -220,49 +304,70 @@ def _as_plain_text(request: Any) -> Any:
     )
 
 
-def _with_some_text(response: Any) -> Any:
+def _with_some_text(response: Any, fallback: str) -> Any:
     if isinstance(getattr(response, "result", None), list) and not _has_text(response):
-        logger.warning("No answer after the search limit; using the fixed message")
-        response.result[:] = [AIMessage(_FALLBACK_TEXT)]
+        logger.warning("No final answer after the work limit; using the fallback")
+        response.result[:] = [AIMessage(fallback)]
     return response
 
 
 class EmptyReplyMiddleware(AgentMiddleware):
     @staticmethod
-    def _limit_work(request: Any) -> tuple[Any, bool]:
-        """The request to send, and whether it is the final answer. Any doubt: unchanged."""
+    def _limit_work(request: Any) -> tuple[Any, str | None]:
+        """Return the request and, when forcing a final answer, a fallback for the stop reason."""
         try:
             steps = _steps_left()
-            searches = empty_searches_in_a_row(request.messages)
-            if steps is not None and steps <= STEPS_LEFT_STOP:
-                text, final = _STEPS_STOP_TEXT, True
-            elif searches >= EMPTY_SEARCHES_STOP:
-                text, final = _STOP_TEXT.format(n=searches), True
-            elif searches >= EMPTY_SEARCHES_WARN:
-                text, final = _WARN_TEXT.format(n=searches), False
-            elif steps is not None and steps <= STEPS_LEFT_WARN:
-                text, final = _STEPS_WARN_TEXT, False
-            else:
-                return request, False
             context = getattr(request.runtime, "context", None)
             if next_pending_gate(context if isinstance(context, dict) else None) is not None:
-                return request, False
-            logger.warning("Work limit note (empty searches=%s, steps left=%s, final=%s)", searches, steps, final)
+                return request, None
+            searches = empty_searches_in_a_row(request.messages)
+            failures = python_failures_in_a_row(request.messages)
+            scopes = _python_tool_scopes(request.tools) if failures else ()
+            for scope in scopes:
+                if failures.get(scope, (0, ""))[0] >= PYTHON_FAILURES_OFF:
+                    block_tool(PYTHON_TOOL, scope)
+            scope = max(scopes, key=lambda mode: failures.get(mode, (0, ""))[0], default=None)
+            python_failures, python_code = failures.get(scope, (0, "")) if scopes else (0, "")
+            alternatives = [mode for mode in scopes if mode != scope and not tool_blocked(PYTHON_TOOL, mode)]
+            if steps is not None and steps <= STEPS_LEFT_STOP:
+                text, fallback = _STEPS_STOP_TEXT, _WORK_LIMIT_FALLBACK
+            elif searches >= EMPTY_SEARCHES_STOP:
+                text, fallback = _STOP_TEXT.format(n=searches), _SEARCH_FALLBACK
+            elif python_failures >= PYTHON_FAILURES_STOP and not alternatives:
+                text, fallback = _PYTHON_STOP_TEXT, _PYTHON_FALLBACK
+            elif searches >= EMPTY_SEARCHES_WARN:
+                text, fallback = _WARN_TEXT.format(n=searches), None
+            elif python_failures >= PYTHON_FAILURES_OFF:
+                next_step = f"Do not call {PYTHON_TOOL}"
+                next_step += f" with {scope} again." if scope else " again."
+                if alternatives:
+                    next_step += f" Try {PYTHON_TOOL} with {alternatives[0]} if it can do the work."
+                text, fallback = _PYTHON_OFF_TEXT.format(
+                    n=python_failures, code=python_code, mode=PYTHON_MODES.get(scope, "Python"), next_step=next_step,
+                ), None
+            elif steps is not None and steps <= STEPS_LEFT_WARN:
+                text, fallback = _STEPS_WARN_TEXT, None
+            else:
+                return request, None
+            logger.warning(
+                "Work limit note (empty searches=%s, python failures=%s, steps left=%s, final=%s)",
+                searches, python_failures, steps, fallback is not None,
+            )
             messages = [*request.messages, HumanMessage(text)]
             if text in (_STEPS_WARN_TEXT, _STEPS_STOP_TEXT):
                 # Also after the warning: a model that heeds it leaves work undone.
                 mark_stopped()
-            if not final:
-                return request.override(messages=messages), False
-            return request.override(messages=messages, tools=[]), True
+            if fallback is None:
+                return request.override(messages=messages), None
+            return request.override(messages=messages, tools=[]), fallback
         except Exception:
             logger.warning("Work limit check skipped", exc_info=True)
-            return request, False
+            return request, None
 
     def wrap_model_call(self, request: Any, handler: Any) -> Any:
-        sent, final = self._limit_work(request)
+        sent, fallback = self._limit_work(request)
         response = handler(sent)
-        if not final:
+        if fallback is None:
             for attempt in range(_RESENDS):
                 why = _failed_call(response)
                 if not why:
@@ -275,12 +380,12 @@ class EmptyReplyMiddleware(AgentMiddleware):
             if _has_text(response):
                 break
             response = _without_tool_calls(handler(_as_plain_text(sent)))
-        return _with_some_text(response)
+        return _with_some_text(response, fallback)
 
     async def awrap_model_call(self, request: Any, handler: Any) -> Any:
-        sent, final = self._limit_work(request)
+        sent, fallback = self._limit_work(request)
         response = await handler(sent)
-        if not final:
+        if fallback is None:
             for attempt in range(_RESENDS):
                 why = _failed_call(response)
                 if not why:
@@ -293,7 +398,7 @@ class EmptyReplyMiddleware(AgentMiddleware):
             if _has_text(response):
                 break
             response = _without_tool_calls(await handler(_as_plain_text(sent)))
-        return _with_some_text(response)
+        return _with_some_text(response, fallback)
 
     @hook_config(can_jump_to=["model"])
     def after_model(self, state: AgentState, runtime: Runtime) -> dict[str, Any] | None:
