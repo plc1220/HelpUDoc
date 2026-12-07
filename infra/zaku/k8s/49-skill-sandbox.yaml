@@ -137,6 +137,15 @@ spec:
           port: 53
         - protocol: TCP
           port: 53
+    # Pods on zaku send DNS to nodelocaldns on the node, not to the kube-dns pods.
+    - to:
+        - ipBlock:
+            cidr: 169.254.25.10/32
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
 ---
 apiVersion: v1
 kind: ResourceQuota
