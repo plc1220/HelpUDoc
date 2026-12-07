@@ -220,7 +220,7 @@ def _resolve_skill(
             active_skill_id = str(active_scope.get("skill_id") or "").strip()
     if not active_skill_id:
         raise SandboxExecutionError(
-            "Load a skill before running a skill script. If no loaded skill needs Python, do not call "
+            "SKILL_NOT_LOADED: Load a skill before running a skill script. If no loaded skill needs Python, do not call "
             "this tool again in this run: use inspect_document, search_document or eval instead."
         )
     skill = find_skill_for_context(skills_root, active_skill_id, workspace_state.context)

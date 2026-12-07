@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -131,6 +133,38 @@ def test_python_is_switched_off_after_two_failures_and_the_model_answers():
     assert any("Python failed 2 times in a row" in n for n in notes)
     assert not model.log[-1][0], "the final answer is asked for without tools"
     assert model.log[0][0] and model.log[3][0], "tools stay until Python keeps failing"
+
+
+@pytest.mark.parametrize("sync", [False, True])
+def test_empty_answer_after_python_failures_reports_the_cause(sync):
+    calls = [_call("run_skill_python_script", {"code": "bad"}, n) for n in range(4)]
+    out, _, _ = _run(*calls, AIMessage(""), sync=sync)
+    assert out["messages"][-1].content == "Python failed repeatedly, so I could not finish this request."
+
+
+def test_loading_a_skill_after_two_missing_skill_errors_allows_its_script(tmp_path, monkeypatch):
+    from helpudoc_agent.state import WorkspaceState
+    from helpudoc_agent.tools.workspace.builtins.skills import build_load_skill_tool, build_run_skill_python_script_tool
+
+    monkeypatch.setenv("HELPUDOC_SANDBOX_BACKEND", "local")
+    repo = Path(__file__).resolve().parents[2]
+    workspace = WorkspaceState(workspace_id="test", root_path=tmp_path)
+    settings = SimpleNamespace(backend=SimpleNamespace(skills_root=repo / "skills", plugins_root=repo / "plugins"))
+    (tmp_path / "source.md").write_text("# Report", encoding="utf-8")
+    args = {
+        "script_name": "apply_template_styles", "input_paths": ["source.md"],
+        "args": ["--markdown", "source.md", "--out", "report.docx"],
+    }
+    out, _, _ = _run(
+        _call("run_skill_python_script", args, 0), _call("run_skill_python_script", args, 1),
+        _call("load_skill", {"skill_id": "docx"}, 2), _call("run_skill_python_script", args, 3),
+        AIMessage("Done"), tools=(build_run_skill_python_script_tool(settings, workspace),
+                                  build_load_skill_tool(settings, workspace)),
+    )
+    errors = [json.loads(out["messages"][i].content)["errorCode"] for i in (2, 4)]
+    assert errors == ["SKILL_NOT_LOADED", "SKILL_NOT_LOADED"]
+    assert "SKILL_SANDBOX_RUN_COMPLETED" in out["messages"][-2].content
+    assert (tmp_path / "report.docx").is_file()
 
 
 def test_a_model_that_heeds_the_note_carries_on_with_other_tools():
