@@ -20,7 +20,7 @@ spec:
         # Copy image-bundled skills/config into PVCs only when the mount is empty,
         # so admin edits on the PVC are preserved across restarts.
         - name: seed-skills
-          image: gcr.io/my-rd-coe-demo-gen-ai/helpudoc-agent:c5108e6f6ad8ac36022f796feea6e207b4273826
+          image: 10.3.100.105:10043/helpudoc/helpudoc-agent:34d53b11ef0e0f8e6a13bb3595a4b8d05c49c55f
           imagePullPolicy: Always
           command:
             - /bin/sh
@@ -41,7 +41,7 @@ spec:
             - name: skills-data
               mountPath: /pvc-skills
         - name: seed-plugins
-          image: gcr.io/my-rd-coe-demo-gen-ai/helpudoc-agent:c5108e6f6ad8ac36022f796feea6e207b4273826
+          image: 10.3.100.105:10043/helpudoc/helpudoc-agent:34d53b11ef0e0f8e6a13bb3595a4b8d05c49c55f
           imagePullPolicy: Always
           command:
             - /bin/sh
@@ -62,7 +62,7 @@ spec:
             - name: plugins-data
               mountPath: /pvc-plugins
         - name: seed-agent-config
-          image: gcr.io/my-rd-coe-demo-gen-ai/helpudoc-agent:c5108e6f6ad8ac36022f796feea6e207b4273826
+          image: 10.3.100.105:10043/helpudoc/helpudoc-agent:34d53b11ef0e0f8e6a13bb3595a4b8d05c49c55f
           imagePullPolicy: Always
           command:
             - /bin/sh
@@ -84,7 +84,7 @@ spec:
               mountPath: /pvc-agent-config
       containers:
         - name: backend
-          image: gcr.io/my-rd-coe-demo-gen-ai/helpudoc-backend:c5108e6f6ad8ac36022f796feea6e207b4273826
+          image: 10.3.100.105:10043/helpudoc/helpudoc-backend:34d53b11ef0e0f8e6a13bb3595a4b8d05c49c55f
           ports:
             - containerPort: 3000
           startupProbe:
@@ -356,7 +356,7 @@ spec:
             - name: agent-config-data
               mountPath: /agent/config
         - name: knowledge-worker
-          image: gcr.io/my-rd-coe-demo-gen-ai/helpudoc-backend:c5108e6f6ad8ac36022f796feea6e207b4273826
+          image: 10.3.100.105:10043/helpudoc/helpudoc-backend:34d53b11ef0e0f8e6a13bb3595a4b8d05c49c55f
           command: ["npm"]
           args: ["run", "worker:knowledge"]
           resources:
@@ -440,7 +440,7 @@ spec:
             - name: workspace-data
               mountPath: /app/workspaces
         - name: agent
-          image: gcr.io/my-rd-coe-demo-gen-ai/helpudoc-agent:c5108e6f6ad8ac36022f796feea6e207b4273826
+          image: 10.3.100.105:10043/helpudoc/helpudoc-agent:34d53b11ef0e0f8e6a13bb3595a4b8d05c49c55f
           ports:
             - containerPort: 8001
           startupProbe:
@@ -545,7 +545,7 @@ spec:
             - name: DATABASE_URL
               value: "postgres://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@postgres:5432/$(POSTGRES_DB)"
             - name: AGENT_STORE_DATABASE_URL
-              value: "postgres://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@postgres:5432/$(POSTGRES_DB)"
+              value: "postgres://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@postgres:5432/$(POSTGRES_DB)?keepalives=1&keepalives_idle=60&keepalives_interval=10&keepalives_count=3"
             - name: WORKSPACE_ROOT
               valueFrom:
                 configMapKeyRef:
@@ -585,6 +585,14 @@ spec:
                 secretKeyRef:
                   name: helpudoc-secrets
                   key: GEMINI_API_KEY
+            # Zenova (Zentrix) gateway key for the qwen-3.8 persona. The gateway
+            # URL is zenova.base_url in runtime.yaml.
+            - name: ZENOVA_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: helpudoc-secrets
+                  key: ZENOVA_API_KEY
+                  optional: true
             - name: AGENT_JWT_SECRET
               valueFrom:
                 secretKeyRef:
@@ -721,14 +729,11 @@ spec:
               value: helpudoc-sandbox
             - name: HELPUDOC_SANDBOX_WORKSPACE_PVC
               value: workspace-pvc
+            # Same image as the agent, as on GKE. Jenkins sets the tag on zaku-deploy.
             - name: HELPUDOC_SANDBOX_IMAGE
-              valueFrom:
-                configMapKeyRef:
-                  name: helpudoc-config
-                  key: HELPUDOC_SANDBOX_IMAGE
-                  optional: true
+              value: 10.3.100.105:10043/helpudoc/helpudoc-agent:34d53b11ef0e0f8e6a13bb3595a4b8d05c49c55f
             - name: HELPUDOC_INLINE_SANDBOX_IMAGE
-              value: gcr.io/my-rd-coe-demo-gen-ai/helpudoc-inline-sandbox:c5108e6f6ad8ac36022f796feea6e207b4273826
+              value: 10.3.100.105:10043/helpudoc/helpudoc-inline-sandbox:34d53b11ef0e0f8e6a13bb3595a4b8d05c49c55f
             - name: HELPUDOC_INLINE_SANDBOX_TRANSPORT
               valueFrom:
                 configMapKeyRef:

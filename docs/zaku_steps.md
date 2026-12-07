@@ -1,8 +1,18 @@
 # Zaku deployment steps
 
-Working plan for deploying the full HelpUDoc stack to zaku, a single-node ZStack Kubernetes cluster (v1.35.1). Branch `chore/adapt-zaku`. Manifests live in `infra/zaku/k8s`, copied from `infra/gke/k8s`.
+Zaku runs HelpUDoc on a single-node ZStack Kubernetes cluster (v1.35.1).
 
-## Cluster facts
+## Current manifests
+
+The manifests in `infra/zaku/k8s` match [Zaku deployment snapshot bc860a75](https://github.com/plc1220/HelpUDoc/commit/bc860a754ba35778858a5e2d21d27e4f292659d6). Jenkins built the four HelpUDoc images tagged `34d53b11ef0e0f8e6a13bb3595a4b8d05c49c55f` and published them to Harbor. The app and sandbox service accounts use the `harbor-pull` secret. The app connects to RustFS, and the `minio` Service remains an alias for the frontend.
+
+Argo CD watches `zaku-deploy` and excludes the daily reflection CronJob. A merge into `master` records this baseline. For subsequent rollouts, use the [Zaku CI/CD source and deployment procedure](https://github.com/plc1220/HelpUDoc/blob/a39a941a08aff5e7073268921a707bd22507f684/docs/zaku_CICD.md). The ingress manifest specifies `lumostudio.cloudmile-coe.com` and `langfuse.lumostudio.cloudmile-coe.com`. Confirm DNS, TLS and OAuth on the target cluster before enabling end-user access.
+
+## Original installation notes
+
+The notes below record the November installation plan. Registry, hostnames, manifest names and task statuses in that plan predate the deployment snapshot above.
+
+### Cluster facts
 
 | Item | Value |
 |---|---|

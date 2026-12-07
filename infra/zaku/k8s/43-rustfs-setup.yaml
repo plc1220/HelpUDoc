@@ -5,13 +5,11 @@ metadata:
   namespace: helpudoc
   labels:
     app: helpudoc-rustfs-setup
-    app.kubernetes.io/managed-by: gcp-cloud-build-deploy
 spec:
   template:
     metadata:
       labels:
         app: helpudoc-rustfs-setup
-        app.kubernetes.io/managed-by: gcp-cloud-build-deploy
     spec:
       restartPolicy: OnFailure
       containers:

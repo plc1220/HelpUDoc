@@ -15,7 +15,7 @@ spec:
           restartPolicy: Never
           containers:
             - name: reflection-job
-              image: gcr.io/my-rd-coe-demo-gen-ai/helpudoc-backend:c5108e6f6ad8ac36022f796feea6e207b4273826
+              image: 10.3.100.105:10043/helpudoc/helpudoc-backend:34d53b11ef0e0f8e6a13bb3595a4b8d05c49c55f
               command:
                 - /bin/sh
                 - -lc
