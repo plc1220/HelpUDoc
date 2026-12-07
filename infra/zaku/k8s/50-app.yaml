@@ -729,12 +729,9 @@ spec:
               value: helpudoc-sandbox
             - name: HELPUDOC_SANDBOX_WORKSPACE_PVC
               value: workspace-pvc
+            # Same image as the agent, as on GKE. Jenkins sets the tag on zaku-deploy.
             - name: HELPUDOC_SANDBOX_IMAGE
-              valueFrom:
-                configMapKeyRef:
-                  name: helpudoc-config
-                  key: HELPUDOC_SANDBOX_IMAGE
-                  optional: true
+              value: 10.3.100.105:10043/helpudoc/helpudoc-agent:34d53b11ef0e0f8e6a13bb3595a4b8d05c49c55f
             - name: HELPUDOC_INLINE_SANDBOX_IMAGE
               value: 10.3.100.105:10043/helpudoc/helpudoc-inline-sandbox:34d53b11ef0e0f8e6a13bb3595a4b8d05c49c55f
             - name: HELPUDOC_INLINE_SANDBOX_TRANSPORT
