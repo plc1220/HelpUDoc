@@ -15,6 +15,7 @@ JOB_FILTERS = {
     "docker-backend": "backend",
     "docker-frontend": "frontend",
     "docker-agent": "agent",
+    "oss-compose": "oss",
 }
 
 
