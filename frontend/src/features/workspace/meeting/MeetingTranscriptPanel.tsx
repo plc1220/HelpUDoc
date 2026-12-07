@@ -14,6 +14,7 @@ type Props = {
   workspaceName?: string;
   workspaceId: string;
   onRecorded: (file: WorkspaceFile) => void;
+  onUnfinishedChange: (unfinished: boolean) => void;
   onClose: () => void;
 };
 
@@ -71,7 +72,7 @@ function AudioInput({
   );
 }
 
-export function MeetingTranscriptPanel({ workspaceId, workspaceName, onRecorded, onClose }: Props) {
+export function MeetingTranscriptPanel({ workspaceId, workspaceName, onRecorded, onUnfinishedChange, onClose }: Props) {
   const headingId = useId();
   const captureRef = useRef<Capture | null>(null);
   const upload = useRef<MeetingUpload | null>(null);
@@ -101,6 +102,10 @@ export function MeetingTranscriptPanel({ workspaceId, workspaceName, onRecorded,
       captureRef.current = null;
     };
   }, []);
+
+  useEffect(() => {
+    onUnfinishedChange(hasUnfinishedRecording);
+  }, [hasUnfinishedRecording, onUnfinishedChange]);
 
   useEffect(() => {
     if (!hasUnfinishedRecording) return;

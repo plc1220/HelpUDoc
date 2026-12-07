@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 
 declare global {
   interface Window {
@@ -18,16 +18,14 @@ const workspace = {
   createdAt: '2026-12-01T00:00:00.000Z',
 };
 
-test('keeps one meeting recording across Canvas navigation and releases it on discard', async ({ page, baseURL }) => {
-  if (!baseURL?.startsWith('http://127.0.0.1:')) {
-    test.skip(true, 'Local Vite required');
-    return;
-  }
+async function startRecording(page: Page, baseURL = '') {
+  test.skip(!baseURL.startsWith('http://127.0.0.1:'), 'Local Vite required');
   const origin = new URL(baseURL).origin;
-
   await page.setViewportSize({ width: 1480, height: 940 });
+  const discardedRecordings: string[] = [];
   await page.route('**/api/**', (route) => {
     const path = new URL(route.request().url()).pathname;
+    if (route.request().method() === 'DELETE' && path.includes('/recordings/')) discardedRecordings.push(path);
     const headers = {
       'access-control-allow-origin': origin,
       'access-control-allow-credentials': 'true',
@@ -112,6 +110,12 @@ test('keeps one meeting recording across Canvas navigation and releases it on di
   await expect(page.locator('.meeting-transcript-panel__recording')).toHaveCSS('background-color', 'rgb(66, 42, 30)');
   await expect.poll(trackStates).toEqual(liveTracks);
 
+  return { button, recording, trackStates, liveTracks, discardedRecordings };
+}
+
+test('keeps one meeting recording across Canvas navigation and releases it on discard', async ({ page, baseURL }) => {
+  const { button, recording, trackStates, liveTracks } = await startRecording(page, baseURL);
+
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(recording).toBeVisible();
   await button('chat').click();
@@ -130,6 +134,30 @@ test('keeps one meeting recording across Canvas navigation and releases it on di
 
   await button('Close meeting transcription').click();
   await button('Discard').click();
+  await expect(recording).toHaveCount(0);
+  await expect.poll(trackStates).toEqual(['ended', 'ended', 'ended']);
+});
+
+test('keeps recording when the user cancels navigation and discards once when they leave', async ({ page, baseURL }) => {
+  const { button, recording, trackStates, liveTracks, discardedRecordings } = await startRecording(page, baseURL);
+  await button('Agent settings').click();
+  const leaveDialog = page.getByRole('alertdialog', { name: 'Discard recording and leave?' });
+  await expect(leaveDialog).toBeVisible();
+  await button('Stay').click();
+  await expect(leaveDialog).toHaveCount(0);
+  await expect(recording).toBeVisible();
+  await expect.poll(trackStates).toEqual(liveTracks);
+  expect(discardedRecordings).toEqual([]);
+
+  await button('Open workspace menu').click();
+  await button('Logout').click();
+  await expect(leaveDialog).toBeVisible();
+  await button('Stay').click();
+  await button('Agent settings').click();
+  await expect(leaveDialog).toBeVisible();
+  await button('Discard and leave').click();
+  await expect(page).toHaveURL(/\/settings$/);
+  await expect.poll(() => discardedRecordings.length).toBe(1);
   await expect(recording).toHaveCount(0);
   await expect.poll(trackStates).toEqual(['ended', 'ended', 'ended']);
 });

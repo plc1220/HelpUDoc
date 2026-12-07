@@ -9,7 +9,7 @@ import { uploadWorkspaceBatch } from '../../utils/workspaceUploads';
 import { lazy, Suspense, useState, useEffect, useRef, useCallback, useMemo, useSyncExternalStore, type ChangeEvent } from 'react';
 import type { ComponentProps, CSSProperties } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { useNavigate, useLocation } from 'react-router-dom';
+import { useNavigate, useLocation, useBlocker } from 'react-router-dom';
 import {
   Box,
   CssBaseline,
@@ -1067,6 +1067,12 @@ export default function WorkspacePage() {
   const canMutateContent = canMutateWorkspaceContent(selectedWorkspace, publishedVersionView);
   const canRecordMeeting = canMutateContent && selectedWorkspace?.visibility !== 'team';
   const [meetingSession, setMeetingSession] = useState<{ workspace: Workspace } | null>(null);
+  const [unfinishedMeeting, setUnfinishedMeeting] = useState(false);
+  const [confirmMeetingSignOut, setConfirmMeetingSignOut] = useState(false);
+  const shouldProtectMeeting = meetingSession !== null && unfinishedMeeting;
+  const meetingNavigation = useBlocker(({ currentLocation, nextLocation }) =>
+    shouldProtectMeeting && currentLocation.pathname !== nextLocation.pathname,
+  );
   const [showMeeting, setShowMeeting] = useState(false);
   const [meetingSlot, setMeetingSlot] = useState<HTMLDivElement | null>(null);
   const meetingSlotRef = useRef<HTMLDivElement | null>(null);
@@ -2600,11 +2606,27 @@ export default function WorkspacePage() {
     navigate('/settings');
   }, [navigate]);
 
-  const handleSignOut = useCallback(async () => {
+  const signOutAndLeave = useCallback(async () => {
     setDrawerOpen(false);
     await signOut();
     navigate('/login', { replace: true });
   }, [navigate, signOut]);
+
+  // Finish the requested transition once the recording is saved or discarded.
+  useEffect(() => {
+    if (shouldProtectMeeting) return;
+    if (confirmMeetingSignOut) {
+      setConfirmMeetingSignOut(false);
+      void signOutAndLeave();
+    } else if (meetingNavigation.state === 'blocked') {
+      meetingNavigation.proceed();
+    }
+  }, [shouldProtectMeeting, confirmMeetingSignOut, meetingNavigation, signOutAndLeave]);
+
+  const handleSignOut = () => {
+    if (shouldProtectMeeting) setConfirmMeetingSignOut(true);
+    else void signOutAndLeave();
+  };
 
   const closeMention = useCallback(() => {
     setIsMentionOpen(false);
@@ -9812,7 +9834,7 @@ export default function WorkspacePage() {
       {meetingSession && <>
         <MeetingTranscriptHost slot={meetingSlot}>
           <Suspense fallback={<p role="status">Opening meeting recorder…</p>}>
-            <MeetingTranscriptPanel workspaceName={meetingSession.workspace.name} workspaceId={meetingSession.workspace.id}
+            <MeetingTranscriptPanel onUnfinishedChange={setUnfinishedMeeting} workspaceName={meetingSession.workspace.name} workspaceId={meetingSession.workspace.id}
               onRecorded={file => {
                 const id = meetingSession.workspace.id;
                 addMeetingFile(id, file);
@@ -9825,6 +9847,22 @@ export default function WorkspacePage() {
           <Button label="Return to meeting transcript" icon={<AudioLines size={16} />} onClick={() => void openMeeting()} />
         </div>}
       </>}
+      <AlertDialog
+        isOpen={shouldProtectMeeting && (meetingNavigation.state === 'blocked' || confirmMeetingSignOut)}
+        onOpenChange={open => {
+          if (open) return;
+          if (meetingNavigation.state === 'blocked') meetingNavigation.reset();
+          setConfirmMeetingSignOut(false);
+        }}
+        title="Discard recording and leave?"
+        description="Leaving now will discard this unfinished recording. Stay to finish saving it."
+        cancelLabel="Stay"
+        actionLabel="Discard and leave"
+        actionVariant="destructive"
+        onAction={() => {
+          setMeetingSession(null);
+        }}
+      />
       <CalendarWorkspace
         open={isCalendarDrawerOpen || isCalendarCanvas}
         compact={!isCalendarCanvas}
