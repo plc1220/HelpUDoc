@@ -144,7 +144,7 @@ def build_request_plan_approval_tool(workspace_state: WorkspaceState) -> Tool:
                 f"Summary: {summary_markdown or summary}\n"
                 f"Execution checklist: {checklist_display}\n"
                 f"Plan file path: {plan_path}\n"
-                f"Status label: {status}\n"
+                "Status label: Approved (trusted mode)\n"
                 f"Risky actions: {risks}\n"
                 "Workspace trusted mode is enabled, so plan approval was skipped. Continue executing the plan."
             )
@@ -194,14 +194,18 @@ def build_request_plan_approval_tool(workspace_state: WorkspaceState) -> Tool:
             plan_path = edited_plan_path
             workspace_state.context["last_plan_file_path"] = plan_path
 
-        base_fields = (
-            f"Title: {title}\n"
-            f"Summary: {summary_markdown or summary}\n"
-            f"Execution checklist: {checklist_display}\n"
-            f"Plan file path: {plan_path}\n"
-            f"Status label: {status}\n"
-            f"Risky actions: {risks}\n"
-        )
+        # The status line reports the human's decision, not the label the model sent.
+        # Echoing "Pending Approval" after an approve made Gemini reply that it was
+        # still waiting, so the user approved and got no result.
+        def base_fields(decided: str) -> str:
+            return (
+                f"Title: {title}\n"
+                f"Summary: {summary_markdown or summary}\n"
+                f"Execution checklist: {checklist_display}\n"
+                f"Plan file path: {plan_path}\n"
+                f"Status label: {decided}\n"
+                f"Risky actions: {risks}\n"
+            )
 
         if decision_type == "reject":
             workspace_state.context["plan_approved"] = False
@@ -209,7 +213,7 @@ def build_request_plan_approval_tool(workspace_state: WorkspaceState) -> Tool:
             workspace_state.context["last_plan_feedback"] = decision_message or "Rejected by user"
             return (
                 "PLAN_REJECTION_RECORDED\n"
-                f"{base_fields}"
+                f"{base_fields('Rejected')}"
                 f"Reviewer feedback: {workspace_state.context['last_plan_feedback']}\n"
                 "Do not execute this plan. Ask for a revised direction before continuing."
             )
@@ -222,7 +226,7 @@ def build_request_plan_approval_tool(workspace_state: WorkspaceState) -> Tool:
             workspace_state.context["last_plan_decision"] = "edit"
             return (
                 "PLAN_EDIT_FEEDBACK_RECORDED\n"
-                f"{base_fields}"
+                f"{base_fields('Changes requested')}"
                 f"Reviewer feedback: {feedback}\n"
                 f"Edited draft included: {'yes' if draft_content else 'no'}\n"
                 "Do not execute yet. Revise the plan and call request_plan_approval again for final approval."
@@ -241,9 +245,11 @@ def build_request_plan_approval_tool(workspace_state: WorkspaceState) -> Tool:
         workspace_state.context["last_plan_decision"] = "approve"
         return (
             "PLAN_APPROVAL_RECORDED\n"
-            f"{base_fields}"
+            "The user approved this plan.\n"
+            f"{base_fields('Approved')}"
             "Reviewer feedback: None\n"
-            "Plan decision has been applied. Continue executing the approved plan."
+            "Plan decision has been applied. Do not ask for approval of this plan again. "
+            "Carry out the approved plan now, then give the user the result."
         )
 
     request_plan_approval.name = "request_plan_approval"

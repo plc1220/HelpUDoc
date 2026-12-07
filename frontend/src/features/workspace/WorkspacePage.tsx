@@ -1,4 +1,6 @@
 import NotificationCenter from '../../components/NotificationCenter';
+import { AudioLines } from 'lucide-react';
+import { MeetingTranscriptHost } from './meeting/MeetingTranscriptHost';
 import { usePromptSuggestion } from '../../hooks/usePromptSuggestion';
 import { useWorkspaceStarterPrompts } from '../../hooks/useWorkspaceStarterPrompts';
 import WorkspaceNavigator from '../../components/WorkspaceNavigator';
@@ -7,7 +9,7 @@ import { uploadWorkspaceBatch } from '../../utils/workspaceUploads';
 import { lazy, Suspense, useState, useEffect, useRef, useCallback, useMemo, useSyncExternalStore, type ChangeEvent } from 'react';
 import type { ComponentProps, CSSProperties } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { useNavigate, useLocation } from 'react-router-dom';
+import { useNavigate, useLocation, useBlocker } from 'react-router-dom';
 import {
   Box,
   CssBaseline,
@@ -227,11 +229,14 @@ import {
 import { getImplicitContinuationContext, buildContinuationPrompt } from '../../utils/implicitSkillContinuation';
 import { createMarkdownComponents } from '../../components/markdown/MarkdownShared';
 import { applyColorModeToDocument, buildAppTheme, resolveInitialColorMode } from '../../theme';
+import '../../cozy-owl.css';
 
 import { assertUnchangedDeck, buildStylePreviewPrompt, isHtmlSlideDeck, stylePreviewPath, withActiveSlideContext, type SlideStyle, type BrowseSlideStylesRequest } from '../../components/slides/slideStyleWorkflow';
 import type { DeckRevision, StyleDraft } from '../../components/slides/SlideStyleBrowser';
 const SlideStyleBrowser = lazy(() => import('../../components/slides/SlideStyleBrowser'));
 const FileEditor = lazy(() => import('../../components/FileEditor'));
+const MeetingRecordingView = lazy(() => import('./meeting/MeetingRecordingView').then(m => ({ default: m.MeetingRecordingView })));
+const MeetingTranscriptPanel = lazy(() => import('./meeting/MeetingTranscriptPanel').then(m => ({ default: m.MeetingTranscriptPanel })));
 const UIBlockRenderer = lazy(() => import('../../components/UIBlockRenderer'));
 
 const drawerWidth = 280;
@@ -1060,6 +1065,21 @@ export default function WorkspacePage() {
    */
   const isPublishedMode = isPublishedVersionMode(publishedVersionView, selectedWorkspace);
   const canMutateContent = canMutateWorkspaceContent(selectedWorkspace, publishedVersionView);
+  const canRecordMeeting = canMutateContent && selectedWorkspace?.visibility !== 'team';
+  const [meetingSession, setMeetingSession] = useState<{ workspace: Workspace } | null>(null);
+  const [unfinishedMeeting, setUnfinishedMeeting] = useState(false);
+  const [confirmMeetingSignOut, setConfirmMeetingSignOut] = useState(false);
+  const shouldProtectMeeting = meetingSession !== null && unfinishedMeeting;
+  const meetingNavigation = useBlocker(({ currentLocation, nextLocation }) =>
+    shouldProtectMeeting && currentLocation.pathname !== nextLocation.pathname,
+  );
+  const [showMeeting, setShowMeeting] = useState(false);
+  const [meetingSlot, setMeetingSlot] = useState<HTMLDivElement | null>(null);
+  const meetingSlotRef = useRef<HTMLDivElement | null>(null);
+  const attachMeetingSlot = useCallback((slot: HTMLDivElement | null) => {
+    meetingSlotRef.current = slot;
+    setMeetingSlot(slot);
+  }, []);
   const canSyncSelectedDraft = isDraftSyncActionable(selectedWorkspace);
 
   // Release B (F8): a thread's linked-items panel asks to open the ORIGINAL
@@ -2451,6 +2471,7 @@ export default function WorkspacePage() {
     if (!normalizedPath) {
       return;
     }
+    setShowMeeting(false);
     setSelectedDashboardPath(normalizedPath);
     setSelectedFile(null);
     setSelectedFileDetails(null);
@@ -2585,11 +2606,27 @@ export default function WorkspacePage() {
     navigate('/settings');
   }, [navigate]);
 
-  const handleSignOut = useCallback(async () => {
+  const signOutAndLeave = useCallback(async () => {
     setDrawerOpen(false);
     await signOut();
     navigate('/login', { replace: true });
   }, [navigate, signOut]);
+
+  // Finish the requested transition once the recording is saved or discarded.
+  useEffect(() => {
+    if (shouldProtectMeeting) return;
+    if (confirmMeetingSignOut) {
+      setConfirmMeetingSignOut(false);
+      void signOutAndLeave();
+    } else if (meetingNavigation.state === 'blocked') {
+      meetingNavigation.proceed();
+    }
+  }, [shouldProtectMeeting, confirmMeetingSignOut, meetingNavigation, signOutAndLeave]);
+
+  const handleSignOut = () => {
+    if (shouldProtectMeeting) setConfirmMeetingSignOut(true);
+    else void signOutAndLeave();
+  };
 
   const closeMention = useCallback(() => {
     setIsMentionOpen(false);
@@ -3958,6 +3995,12 @@ export default function WorkspacePage() {
           setFileContent('Failed to load the locked version of this file.');
           setSelectedFileDetails(null);
         }
+        return;
+      }
+      if (selectedFile.sourceProvider === 'meeting' && selectedFile.sourceExternalId) {
+        setSelectedFileDetails(selectedFile);
+        setFileContent('');
+        lastAutoSavedContentRef.current = '';
         return;
       }
       if (isDraftWorkspaceFile(selectedFile)) {
@@ -8050,9 +8093,10 @@ export default function WorkspacePage() {
   };
 
   const handleMobileSelectFile = (file: WorkspaceFile) => {
+    setShowMeeting(false);
     setSelectedDashboardPath(null);
     setIsCalendarCanvas(false);
-                          setSelectedFile(file);
+    setSelectedFile(file);
     setSelectedFileDetails(null);
     setFileContent('');
     setIsEditMode(shouldForceEditMode(file.name));
@@ -8075,7 +8119,45 @@ export default function WorkspacePage() {
     void handleSendMessage();
   };
 
-  const mobileCanvasView = isCalendarCanvas ? <div className="calendar-canvas-slot" ref={setCalendarCanvasTarget} /> : (
+  const openMeeting = async () => {
+    setIsFileActionMenuOpen(false);
+    setIsMobileWorkspaceSheetOpen(false);
+    const origin = meetingSession?.workspace ?? selectedWorkspace;
+    if (!origin || (!meetingSession && !canRecordMeeting)) return;
+    if (selectedWorkspace && isEditMode) {
+      try {
+        if (canvasDirty || pendingAutoSaveRef.current) await flushPendingWorkspaceSave(selectedWorkspace.id);
+      } catch {
+        addLocalSystemMessage('Save the current document before opening the meeting recorder.');
+        return;
+      }
+      if (selectedWorkspaceIdRef.current !== selectedWorkspace.id) return;
+      setIsEditMode(false);
+    }
+    if (selectedWorkspace?.id !== origin.id || isPublishedMode) {
+      handleSelectWorkspace(workspaces.find(item => item.id === origin.id) ?? origin);
+    }
+    setMeetingSession(current => current ?? { workspace: origin });
+    setShowMeeting(true);
+    setIsLandingPageVisible(false);
+    setIsAgentPaneFullScreen(false);
+    setIsCalendarCanvas(false);
+    setMobileSurface('canvas');
+  };
+
+  const addMeetingFile = (workspaceId: string, file: WorkspaceFile) => {
+    markPrivateWorkspaceChanged(workspaceId);
+    if (selectedWorkspaceIdRef.current !== workspaceId) return;
+    setFiles(prev => [file, ...prev.filter(item => String(item.id) !== String(file.id))]);
+  };
+  const recordingView = selectedWorkspace && selectedFile?.sourceProvider === 'meeting' && selectedFile.sourceExternalId && !isPublishedMode
+    ? <Suspense fallback={<p>Opening recording…</p>}><MeetingRecordingView key={selectedFile.sourceExternalId}
+        workspace={selectedWorkspace.id} file={selectedFile} editable={canRecordMeeting}
+        onSaved={file => addMeetingFile(selectedWorkspace.id, file)} /></Suspense> : null;
+  const meetingCanvas = showMeeting && meetingSession && meetingSession.workspace.id === selectedWorkspace?.id && !isPublishedMode && !isAgentPaneFullScreen
+    ? <div ref={attachMeetingSlot} className="min-h-0 flex-1 overflow-auto" /> : !isCalendarCanvas && !selectedDashboardPath ? recordingView : null;
+  const meetingActionLabel = meetingSession ? 'Return to meeting transcript' : 'Transcribe recording';
+  const mobileCanvasView = meetingCanvas ? meetingCanvas : isCalendarCanvas ? <div className="calendar-canvas-slot" ref={setCalendarCanvasTarget} /> : (
     <div className={`flex min-h-0 flex-1 flex-col overflow-hidden ${isDarkMode ? 'bg-[#0e1728]' : 'bg-slate-50'}`}>
       <div className={`flex shrink-0 items-center justify-between border-b px-4 py-3 ${
         isDarkMode ? 'border-slate-800 bg-[#08111f]' : 'border-slate-200 bg-white'
@@ -8524,6 +8606,11 @@ export default function WorkspacePage() {
                 <p className={`text-[10px] font-semibold uppercase tracking-normal ${isDarkMode ? 'text-slate-500' : 'text-slate-500'}`}>
                   Canvas and files
                 </p>
+                {canRecordMeeting && (
+                  <div className="cozy-owl-surface">
+                    <Button label={meetingActionLabel} icon={<AudioLines size={16} />} variant="secondary" size="sm" onClick={() => void openMeeting()} />
+                  </div>
+                )}
                 {Object.values(dashboardArtifactsByPath).slice(0, 4).map((artifact) => (
                   <button
                     key={artifact.dashboardPath}
@@ -9248,11 +9335,7 @@ export default function WorkspacePage() {
                           {isFileActionMenuOpen && (
                             <div
                               role="menu"
-                              className={`absolute left-0 top-full z-[1300] mt-2 min-w-[12rem] rounded-lg border py-1 text-sm shadow-xl ${
-                                isDarkMode
-                                  ? 'border-slate-700 bg-slate-950 text-slate-200'
-                                  : 'border-slate-200 bg-white text-slate-700'
-                              }`}
+                              className="cozy-owl-surface workspace-file-action-menu absolute left-0 top-full z-[1300] mt-2 min-w-[12rem] rounded-lg border py-1 text-sm"
                             >
                               <button
                                 type="button"
@@ -9261,13 +9344,12 @@ export default function WorkspacePage() {
                                   setIsFileActionMenuOpen(false);
                                   fileUploadInputRef.current?.click();
                                 }}
-                                className={`flex w-full items-center gap-2 px-3 py-2 text-left ${
-                                  isDarkMode ? 'hover:bg-slate-800' : 'hover:bg-slate-100'
-                                }`}
+                                className="flex w-full items-center gap-2 px-3 py-2 text-left"
                               >
                                 <Upload size={15} />
                                 <span>Upload files</span>
                               </button>
+                              {canRecordMeeting && <Button role="menuitem" label={meetingActionLabel} icon={<AudioLines size={15} />} variant="ghost" size="sm" onClick={() => void openMeeting()} />}
                               <button
                                 type="button"
                                 role="menuitem"
@@ -9275,9 +9357,7 @@ export default function WorkspacePage() {
                                   setIsFileActionMenuOpen(false);
                                   void handleCreateFolder();
                                 }}
-                                className={`flex w-full items-center gap-2 px-3 py-2 text-left ${
-                                  isDarkMode ? 'hover:bg-slate-800' : 'hover:bg-slate-100'
-                                }`}
+                                className="flex w-full items-center gap-2 px-3 py-2 text-left"
                               >
                                 <FolderPlus size={15} />
                                 <span>Create folder</span>
@@ -9289,9 +9369,7 @@ export default function WorkspacePage() {
                                   setIsFileActionMenuOpen(false);
                                   folderUploadInputRef.current?.click();
                                 }}
-                                className={`flex w-full items-center gap-2 px-3 py-2 text-left ${
-                                  isDarkMode ? 'hover:bg-slate-800' : 'hover:bg-slate-100'
-                                }`}
+                                className="flex w-full items-center gap-2 px-3 py-2 text-left"
                               >
                                 <FolderUp size={15} />
                                 <span>Upload folder</span>
@@ -9304,12 +9382,10 @@ export default function WorkspacePage() {
                                   handleOpenDrivePicker();
                                 }}
                                 disabled={!selectedWorkspace || isDriveImporting}
-                                className={`flex w-full items-center gap-2 px-3 py-2 text-left disabled:cursor-not-allowed disabled:opacity-50 ${
-                                  isDarkMode ? 'hover:bg-slate-800' : 'hover:bg-slate-100'
-                                }`}
+                                className="flex w-full items-center gap-2 px-3 py-2 text-left disabled:cursor-not-allowed disabled:opacity-50"
                               >
                                 {isDriveImporting ? (
-                                  <Loader2 size={15} className={`shrink-0 animate-spin ${isDarkMode ? 'text-slate-300' : 'text-gray-600'}`} />
+                                  <Loader2 size={15} className="shrink-0 animate-spin" />
                                 ) : (
                                   <GoogleDriveIcon className="h-4 w-4 shrink-0" />
                                 )}
@@ -9402,6 +9478,7 @@ export default function WorkspacePage() {
                             readOnly={!canMutateContent}
                             isDraftWorkspaceFile={isDraftWorkspaceFile}
                             onSelectFile={(file) => {
+                              setShowMeeting(false);
                               setIsCalendarCanvas(false);
                               setSelectedFile(file);
                               setSelectedFileDetails(null);
@@ -9435,7 +9512,7 @@ export default function WorkspacePage() {
                 <div className={`flex-1 flex flex-col overflow-hidden min-w-0 min-h-0 ${
                   isDarkMode ? 'bg-[#0e1728]' : 'bg-gray-50'
                 }`}>
-                  {isCalendarCanvas ? <div className="calendar-canvas-slot" ref={setCalendarCanvasTarget} /> : <>
+                  {meetingCanvas ? meetingCanvas : isCalendarCanvas ? <div className="calendar-canvas-slot" ref={setCalendarCanvasTarget} /> : <>
                   <div className={`px-4 py-3 flex flex-wrap gap-2 justify-between items-center ${
                     isDarkMode ? 'border-b border-[#223047]' : 'border-b border-gray-200'
                   }`}>
@@ -9754,6 +9831,38 @@ export default function WorkspacePage() {
           </>
         )}
       </Box>
+      {meetingSession && <>
+        <MeetingTranscriptHost slot={meetingSlot}>
+          <Suspense fallback={<p role="status">Opening meeting recorder…</p>}>
+            <MeetingTranscriptPanel onUnfinishedChange={setUnfinishedMeeting} workspaceName={meetingSession.workspace.name} workspaceId={meetingSession.workspace.id}
+              onRecorded={file => {
+                const id = meetingSession.workspace.id;
+                addMeetingFile(id, file);
+                if (meetingSlotRef.current && selectedWorkspaceIdRef.current === id) handleMobileSelectFile(file);
+                setMeetingSession(null);
+              }} onClose={() => setMeetingSession(null)} />
+          </Suspense>
+        </MeetingTranscriptHost>
+        {!meetingSlot && <div className="cozy-owl-surface meeting-transcript-return">
+          <Button label="Return to meeting transcript" icon={<AudioLines size={16} />} onClick={() => void openMeeting()} />
+        </div>}
+      </>}
+      <AlertDialog
+        isOpen={shouldProtectMeeting && (meetingNavigation.state === 'blocked' || confirmMeetingSignOut)}
+        onOpenChange={open => {
+          if (open) return;
+          if (meetingNavigation.state === 'blocked') meetingNavigation.reset();
+          setConfirmMeetingSignOut(false);
+        }}
+        title="Discard recording and leave?"
+        description="Leaving now will discard this unfinished recording. Stay to finish saving it."
+        cancelLabel="Stay"
+        actionLabel="Discard and leave"
+        actionVariant="destructive"
+        onAction={() => {
+          setMeetingSession(null);
+        }}
+      />
       <CalendarWorkspace
         open={isCalendarDrawerOpen || isCalendarCanvas}
         compact={!isCalendarCanvas}
@@ -9768,7 +9877,7 @@ export default function WorkspacePage() {
           setScheduleDialogState({ draft: { name: '', prompt: '', cadence: 'daily', cronExpression: '0 9 * * *', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, persona: DEFAULT_PERSONA_NAME, selectedSkills: [], contextRefs: [], taggedFiles: [], outputMode: 'new_conversation_per_run', notificationMode: 'failure' } });
         }}
         onClose={() => { setIsCalendarDrawerOpen(false); setIsCalendarCanvas(false); }}
-        onOpenCalendar={() => { setIsCalendarDrawerOpen(false); setIsCalendarCanvas(true); setIsLandingPageVisible(false); setIsAgentPaneFullScreen(false); setMobileSurface('canvas'); }}
+        onOpenCalendar={() => { setShowMeeting(false); setIsCalendarDrawerOpen(false); setIsCalendarCanvas(true); setIsLandingPageVisible(false); setIsAgentPaneFullScreen(false); setMobileSurface('canvas'); }}
         onOpenAutomations={() => { setIsSchedulesPanelOpen(true); }}
         onEditAutomation={item => { const schedule = workspaceSchedules.find(s => s.id === item.schedule_id); if (schedule) openScheduleEditor(schedule); else { const workspace = workspaces.find(w => w.id === item.workspace_id); if (workspace) handleSelectWorkspace(workspace); setIsSchedulesPanelOpen(true); } }}
         onAgentContext={async (context, eventRef, sourceId) => {

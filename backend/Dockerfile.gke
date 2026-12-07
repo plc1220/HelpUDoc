@@ -1,5 +1,12 @@
 # syntax=docker/dockerfile:1.7
+FROM node:20-bookworm-slim AS meeting-whisper
+ARG MEETING_WHISPER_MODEL_URL
+RUN apt-get update && apt-get install -y --no-install-recommends cmake g++ make curl ca-certificates
+COPY backend/scripts/build-meeting-whisper.sh /tmp/build-whisper.sh
+RUN sh /tmp/build-whisper.sh
+
 FROM node:20-bookworm-slim AS base
+COPY --from=meeting-whisper /opt/meeting-whisper /opt/meeting-whisper
 
 WORKDIR /app
 

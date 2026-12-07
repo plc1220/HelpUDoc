@@ -39,6 +39,14 @@ npm run dev
 
 Vite dev server: `http://localhost:5173`
 
+### Meeting recordings
+
+Open the Files menu in a private workspace and choose **Transcribe recording**. Select a meeting tab with audio sharing enabled and allow microphone access. Desktop Chrome and Edge support this capture flow over HTTPS or localhost. Recordings are limited to 30 minutes.
+
+The browser mixes both inputs into mono 16 kHz PCM and uploads numbered chunks during capture. Keep the tab open until the audio file appears. HelpUDoc keeps the WAV in workspace storage and queues transcription on the backend. Open the recording in Canvas to play it, review timestamped segments and save the edited transcript as Markdown.
+
+The backend Docker images include whisper.cpp and the multilingual Whisper Base model. The backend build argument `MEETING_WHISPER_MODEL_URL` can point to a mirror of the pinned, checksum-verified model. When running the backend outside Docker, set `MEETING_WHISPER_CLI` to the native whisper-cli executable and `MEETING_WHISPER_MODEL` to the GGML model file. Both paths must be readable by the backend process.
+
 ## Available scripts
 
 ```bash
