@@ -58,6 +58,7 @@ jobs:
               - 'tests/test_mcp_binding.py'
               - 'tests/test_tool_factory.py'
               - 'tests/test_skill_sandbox.py'
+              - 'tests/test_inline_object_sandbox.py'
               - 'tests/office/**'
               - 'infra/env/**'
               - 'env/**'
@@ -247,6 +248,7 @@ jobs:
             tests/test_mcp_binding.py \
             tests/test_tool_factory.py \
             tests/test_skill_sandbox.py \
+            tests/test_inline_object_sandbox.py \
             agent/tests/test_document_quick_edit.py \
             agent/tests/test_office_preview.py \
             agent/tests/test_team_thread_history_tool.py \
@@ -265,7 +267,9 @@ jobs:
             agent/tests/test_search_limit.py \
             agent/tests/test_work_limit.py \
             agent/tests/test_sheet_ranges.py \
-            agent/tests/test_written_tool_call.py
+            agent/tests/test_written_tool_call.py \
+            agent/tests/test_run_endings.py \
+            tests/test_plan_approval_decisions.py
 
   docker-backend:
     name: Docker build validation (backend)

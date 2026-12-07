@@ -1,6 +1,7 @@
 """Persistent memory store helpers for /memories/* files."""
 from __future__ import annotations
 
+import logging
 import os
 import re
 import inspect
@@ -9,9 +10,12 @@ from dataclasses import dataclass
 from typing import Any, Dict, Iterable, Optional
 
 from deepagents.backends import StoreBackend
+from deepagents.backends.protocol import GlobResult, GrepResult, LsResult
 from deepagents.backends.utils import create_file_data, file_data_to_string
 from langgraph.store.base import BaseStore, Item
 from langgraph.store.memory import InMemoryStore
+
+logger = logging.getLogger(__name__)
 
 try:  # pragma: no cover - import depends on optional package
     from langgraph.store.postgres import PostgresStore
@@ -89,6 +93,10 @@ def user_memory_namespace(user_id: str) -> tuple[str, ...]:
     return (normalized, MEMORY_NAMESPACE_SUFFIX)
 
 
+class _NoUser(ValueError):
+    """No user is known for this memory call."""
+
+
 class UserScopedStoreBackend(StoreBackend):
     """Route /memories/* files to a per-user namespace in the shared store."""
 
@@ -108,6 +116,27 @@ class UserScopedStoreBackend(StoreBackend):
         if "namespace" in inspect.signature(StoreBackend.__init__).parameters:
             return super()._get_namespace()
         return self._namespace_from_runtime(getattr(self, "runtime", None))
+
+    # Listing without a known user shows no memories. A glob over the whole workspace
+    # includes /memories, and its error ended a run. Reads and writes still fail:
+    # a memory must never be read or written for a guessed user.
+    def ls(self, path: str) -> LsResult:
+        try:
+            return super().ls(path)
+        except _NoUser:
+            return LsResult(entries=[])
+
+    def glob(self, pattern: str, path: str = "/") -> GlobResult:
+        try:
+            return super().glob(pattern, path)
+        except _NoUser:
+            return GlobResult(matches=[])
+
+    def grep(self, pattern: str, path: str | None = None, glob: str | None = None) -> GrepResult:
+        try:
+            return super().grep(pattern, path, glob)
+        except _NoUser:
+            return GrepResult(matches=[])
 
     def _namespace_from_runtime(self, runtime: Any) -> tuple[str, ...]:
         runtime_context = getattr(runtime, "context", None)
@@ -129,7 +158,8 @@ class UserScopedStoreBackend(StoreBackend):
             user_id = fallback_context.get("user_id") or fallback_context.get("userId")
             if isinstance(user_id, str) and user_id.strip():
                 return user_memory_namespace(user_id)
-        raise ValueError("user_id is required for persistent memory access")
+        logger.warning("Memory access without a user id; listing shows nothing, reads and writes fail")
+        raise _NoUser("user_id is required for persistent memory access")
 
 
 class MemoryStoreManager:

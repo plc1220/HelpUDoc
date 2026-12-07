@@ -24,6 +24,7 @@ from langchain.agents.middleware import HumanInTheLoopMiddleware, TodoListMiddle
 from langchain_quickjs.middleware import CodeInterpreterMiddleware
 
 from helpudoc_agent.middleware.empty_reply import EmptyReplyMiddleware
+from helpudoc_agent.middleware.tool_failures import ToolFailureMiddleware
 from helpudoc_agent.middleware.interaction_contract import InteractionContractMiddleware
 from helpudoc_agent.middleware.slide_style_preview import SlideStylePreviewMiddleware
 from helpudoc_agent.middleware.implicit_input_guard import ImplicitInputGuardMiddleware
@@ -745,6 +746,8 @@ class AgentRegistry:
         middleware = [
             # First, so its after_model runs last, after the guards have had their say.
             EmptyReplyMiddleware(),
+            # Before the other tool wrappers, so it sees what any of them raises.
+            ToolFailureMiddleware(),
             TodoListMiddleware(),
             FilesystemMiddleware(backend=make_backend),
             build_summarization_middleware(model, _summary_trigger_tokens()),
