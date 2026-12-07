@@ -18,6 +18,7 @@ jobs:
       frontend: ${{ steps.filter.outputs.frontend }}
       agent: ${{ steps.filter.outputs.agent }}
       spreadsheet: ${{ steps.filter.outputs.spreadsheet }}
+      oss: ${{ steps.filter.outputs.oss }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -57,6 +58,7 @@ jobs:
               - 'tests/test_mcp_binding.py'
               - 'tests/test_tool_factory.py'
               - 'tests/test_skill_sandbox.py'
+              - 'tests/test_inline_object_sandbox.py'
               - 'tests/office/**'
               - 'infra/env/**'
               - 'env/**'
@@ -74,6 +76,31 @@ jobs:
               - 'frontend/package-lock.json'
               - '.github/workflows/ci.yml'
               - '.github/scripts/ci_gate.py'
+            oss:
+              - 'infra/oss/**'
+              - 'infra/postgres-init/**'
+              - '.github/scripts/ci_gate.py'
+              - '.github/scripts/test_ci_gate.py'
+              - '.github/workflows/ci.yml'
+
+  oss-compose:
+    name: OSS Compose validation
+    needs: [changes]
+    if: >
+      (github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main'))
+      || needs.changes.outputs.oss == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Test OSS image policy
+        run: python3 infra/oss/test_image_policy.py
+      - name: Validate resolved OSS Compose configuration and images
+        run: ./infra/oss/check-compose.sh
 
   backend-test:
     name: Backend tests
@@ -221,6 +248,7 @@ jobs:
             tests/test_mcp_binding.py \
             tests/test_tool_factory.py \
             tests/test_skill_sandbox.py \
+            tests/test_inline_object_sandbox.py \
             agent/tests/test_document_quick_edit.py \
             agent/tests/test_office_preview.py \
             agent/tests/test_team_thread_history_tool.py \
@@ -239,7 +267,9 @@ jobs:
             agent/tests/test_search_limit.py \
             agent/tests/test_work_limit.py \
             agent/tests/test_sheet_ranges.py \
-            agent/tests/test_written_tool_call.py
+            agent/tests/test_written_tool_call.py \
+            agent/tests/test_run_endings.py \
+            tests/test_plan_approval_decisions.py
 
   docker-backend:
     name: Docker build validation (backend)
@@ -340,6 +370,7 @@ jobs:
       - docker-backend
       - docker-frontend
       - docker-agent
+      - oss-compose
     if: always()
     runs-on: ubuntu-latest
     steps:
