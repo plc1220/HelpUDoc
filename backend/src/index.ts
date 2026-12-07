@@ -60,6 +60,7 @@ async function startServer() {
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
     allowedHeaders: [
       'Content-Type',
+      'Content-Encoding',
       'Authorization',
       'X-User-Id',
       'X-User-Name',
