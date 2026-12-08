@@ -51,7 +51,7 @@ from ..slide_style_preview import preview_tool_error
 from ..memory_store import UserScopedStoreBackend
 
 logger = logging.getLogger(__name__)
-ZENOVA_MODES = frozenset({"qwen-3.8", "qwen-image"})
+ZENOVA_MODES = frozenset({"qwen-4", "qwen-image-2.1"})
 
 GENERAL_SYSTEM_PROMPT = (
     "You are a general assistant. Use skills for specialized tasks. "
@@ -521,7 +521,7 @@ class AgentRegistry:
             or context_payload.get("allowScriptRunner")
         )
         # Without this the model guesses its identity from tool text (e.g. "Gemini's built-in search").
-        running_model = self.settings.zenova.chat_model if mode == "qwen-3.8" else model_name
+        running_model = self.settings.zenova.chat_model if mode == "qwen-4" else model_name
         system_prompt = f"{GENERAL_SYSTEM_PROMPT}\n\nYou are running on the model `{running_model}`."
         if (
             workspace_state.context.get("workspace_mode") == "published_read_only"
@@ -661,7 +661,7 @@ class AgentRegistry:
             model_name,
             thinking_level=thinking_level,
             max_output_tokens=max_output_tokens,
-            provider="zenova" if mode == "qwen-3.8" else "gemini",
+            provider="zenova" if mode == "qwen-4" else "gemini",
         )
         interrupt_on = dict(self.settings.backend.interrupt_on or {})
         # request_plan_approval uses HelpUDoc's explicit interrupt tool so it can

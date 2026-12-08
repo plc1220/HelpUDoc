@@ -6,7 +6,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from helpudoc_agent.configuration import ZenovaConfig
 from helpudoc_agent.zenova_chat import create_zenova_chat_model
 
-MODEL = "Inferact/Qwen3.8-27B-NVFP4-rqiz"
+MODEL = "Qwen/Qwen4-35B-A3B-FP8-3t21"
 
 # Shortened from probe 3 against the Zenova gateway on 2026-11-27.
 PROBE_3_CHUNKS = [

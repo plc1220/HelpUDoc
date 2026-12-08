@@ -8,6 +8,6 @@ def test_zenova_block_loads_with_api_key_from_env(monkeypatch) -> None:
     settings = load_settings()
 
     assert settings.zenova is not None
-    assert settings.zenova.chat_model == "Inferact/Qwen3.8-27B-NVFP4-rqiz"
+    assert settings.zenova.chat_model == "Qwen/Qwen4-35B-A3B-FP8-3t21"
     assert settings.zenova.base_url == "http://gateway.test/v1"
     assert settings.zenova.api_key == "test-key"

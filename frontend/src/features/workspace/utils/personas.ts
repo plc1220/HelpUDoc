@@ -19,14 +19,14 @@ export const DEFAULT_PERSONAS: AgentPersona[] = [
     description: 'Gemini 3 Pro (Preview)',
   },
   {
-    name: 'qwen-3.8',
-    displayName: 'Qwen 3.8',
-    description: 'Qwen3.8 27B on Zenova',
+    name: 'qwen-4',
+    displayName: 'Qwen 4',
+    description: 'Qwen4 35B A3B FP8 on Zenova',
   },
   {
-    name: 'qwen-image',
-    displayName: 'Qwen Image',
-    description: 'Image generation on Zenova',
+    name: 'qwen-image-2.1',
+    displayName: 'Qwen Image 2.1',
+    description: 'Qwen Image 2.1 Image generation on Zenova',
   },
 ];
 
