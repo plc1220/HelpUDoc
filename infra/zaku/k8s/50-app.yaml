@@ -20,7 +20,7 @@ spec:
         # Copy image-bundled skills/config into PVCs only when the mount is empty,
         # so admin edits on the PVC are preserved across restarts.
         - name: seed-skills
-          image: 10.3.100.105:10043/helpudoc/helpudoc-agent:34d53b11ef0e0f8e6a13bb3595a4b8d05c49c55f
+          image: 10.3.100.105:10043/helpudoc/helpudoc-agent:f27b6575977bed397335d15bf84121a86e4c4654
           imagePullPolicy: Always
           command:
             - /bin/sh
@@ -41,7 +41,7 @@ spec:
             - name: skills-data
               mountPath: /pvc-skills
         - name: seed-plugins
-          image: 10.3.100.105:10043/helpudoc/helpudoc-agent:34d53b11ef0e0f8e6a13bb3595a4b8d05c49c55f
+          image: 10.3.100.105:10043/helpudoc/helpudoc-agent:f27b6575977bed397335d15bf84121a86e4c4654
           imagePullPolicy: Always
           command:
             - /bin/sh
@@ -62,7 +62,7 @@ spec:
             - name: plugins-data
               mountPath: /pvc-plugins
         - name: seed-agent-config
-          image: 10.3.100.105:10043/helpudoc/helpudoc-agent:34d53b11ef0e0f8e6a13bb3595a4b8d05c49c55f
+          image: 10.3.100.105:10043/helpudoc/helpudoc-agent:f27b6575977bed397335d15bf84121a86e4c4654
           imagePullPolicy: Always
           command:
             - /bin/sh
@@ -84,7 +84,7 @@ spec:
               mountPath: /pvc-agent-config
       containers:
         - name: backend
-          image: 10.3.100.105:10043/helpudoc/helpudoc-backend:34d53b11ef0e0f8e6a13bb3595a4b8d05c49c55f
+          image: 10.3.100.105:10043/helpudoc/helpudoc-backend:f27b6575977bed397335d15bf84121a86e4c4654
           ports:
             - containerPort: 3000
           startupProbe:
@@ -356,7 +356,7 @@ spec:
             - name: agent-config-data
               mountPath: /agent/config
         - name: knowledge-worker
-          image: 10.3.100.105:10043/helpudoc/helpudoc-backend:34d53b11ef0e0f8e6a13bb3595a4b8d05c49c55f
+          image: 10.3.100.105:10043/helpudoc/helpudoc-backend:f27b6575977bed397335d15bf84121a86e4c4654
           command: ["npm"]
           args: ["run", "worker:knowledge"]
           resources:
@@ -440,7 +440,7 @@ spec:
             - name: workspace-data
               mountPath: /app/workspaces
         - name: agent
-          image: 10.3.100.105:10043/helpudoc/helpudoc-agent:34d53b11ef0e0f8e6a13bb3595a4b8d05c49c55f
+          image: 10.3.100.105:10043/helpudoc/helpudoc-agent:f27b6575977bed397335d15bf84121a86e4c4654
           ports:
             - containerPort: 8001
           startupProbe:
@@ -585,7 +585,7 @@ spec:
                 secretKeyRef:
                   name: helpudoc-secrets
                   key: GEMINI_API_KEY
-            # Zenova (Zentrix) gateway key for the qwen-3.8 persona. The gateway
+            # Zenova (Zentrix) gateway key for the qwen-4 persona. The gateway
             # URL is zenova.base_url in runtime.yaml.
             - name: ZENOVA_API_KEY
               valueFrom:
@@ -731,9 +731,9 @@ spec:
               value: workspace-pvc
             # Same image as the agent, as on GKE. Jenkins sets the tag on zaku-deploy.
             - name: HELPUDOC_SANDBOX_IMAGE
-              value: 10.3.100.105:10043/helpudoc/helpudoc-agent:34d53b11ef0e0f8e6a13bb3595a4b8d05c49c55f
+              value: 10.3.100.105:10043/helpudoc/helpudoc-agent:f27b6575977bed397335d15bf84121a86e4c4654
             - name: HELPUDOC_INLINE_SANDBOX_IMAGE
-              value: 10.3.100.105:10043/helpudoc/helpudoc-inline-sandbox:34d53b11ef0e0f8e6a13bb3595a4b8d05c49c55f
+              value: 10.3.100.105:10043/helpudoc/helpudoc-inline-sandbox:f27b6575977bed397335d15bf84121a86e4c4654
             - name: HELPUDOC_INLINE_SANDBOX_TRANSPORT
               valueFrom:
                 configMapKeyRef:
