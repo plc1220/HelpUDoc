@@ -17,6 +17,7 @@ spec:
       containers:
         - name: postgres
           image: postgres:16
+          args: ["-c", "tcp_keepalives_idle=60", "-c", "tcp_keepalives_interval=10", "-c", "tcp_keepalives_count=3"]
           ports:
             - containerPort: 5432
           resources:
