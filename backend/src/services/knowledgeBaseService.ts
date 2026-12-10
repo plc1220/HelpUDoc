@@ -107,9 +107,9 @@ export class KnowledgeBaseService {
   }
 
   /** Manage = create/edit/publish/grant. Platform admin, or team lead of the owner team. */
-  private async canManage(userId: string, kb: Pick<KnowledgeBaseRow, 'ownerTeamId'>): Promise<boolean> {
-    if (await isPlatformAdmin(this.db, userId)) return true;
-    return Boolean(kb.ownerTeamId) && isTeamLead(this.db, userId, String(kb.ownerTeamId));
+  private async canManage(userId: string, kb: Pick<KnowledgeBaseRow, 'ownerTeamId'>, db: Knex = this.db): Promise<boolean> {
+    if (await isPlatformAdmin(db, userId)) return true;
+    return Boolean(kb.ownerTeamId) && isTeamLead(db, userId, String(kb.ownerTeamId));
   }
 
   private async requireManage(userId: string, kb: KnowledgeBaseRow): Promise<void> {
@@ -329,12 +329,20 @@ export class KnowledgeBaseService {
     return this.mapKb(row as KnowledgeBaseRow);
   }
 
+  /** Move a source into this base. Requires manage rights on both the destination and the source's current base. */
   async addSource(userId: string, knowledgeBaseId: string, knowledgeSourceId: number) {
-    const kb = await this.requireKb(knowledgeBaseId);
-    await this.requireManage(userId, kb);
-    const source = await this.db('knowledge_sources').where({ id: knowledgeSourceId, isGlobal: true }).first();
-    if (!source) throw new NotFoundError('Knowledge source not found');
-    await this.db('knowledge_sources').where({ id: knowledgeSourceId }).update({ knowledgeBaseId, updatedAt: this.db.fn.now() });
+    await this.db.transaction(async (trx) => {
+      const kb = await trx('knowledge_bases').where({ id: knowledgeBaseId }).first();
+      if (!kb) throw new NotFoundError('Knowledge base not found');
+      // Row lock: a concurrent move waits here, then re-reads the source's current base and re-checks.
+      const source = await trx('knowledge_sources').where({ id: knowledgeSourceId, isGlobal: true }).forUpdate().first();
+      if (!source) throw new NotFoundError('Knowledge source not found');
+      const origin = await trx('knowledge_bases').where({ id: source.knowledgeBaseId }).first();
+      if (!await this.canManage(userId, kb, trx) || !origin || !await this.canManage(userId, origin, trx)) {
+        throw new AccessDeniedError('Team Lead of both the source\'s current base and the destination (or platform admin) is required');
+      }
+      await trx('knowledge_sources').where({ id: knowledgeSourceId }).update({ knowledgeBaseId, updatedAt: trx.fn.now() });
+    });
     return this.getDetail(userId, knowledgeBaseId);
   }
 
