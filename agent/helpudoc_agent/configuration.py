@@ -309,11 +309,30 @@ class ToolConfig(BaseModel):
     mcp_server: Optional[str] = None
 
 
+class ZenovaConfig(BaseModel):
+    """OpenAI-compatible Zenova (Zentrix) gateway. ZENOVA_BASE_URL overrides base_url."""
+
+    base_url: Optional[str] = None
+    chat_model: Optional[str] = None
+    chat_max_output_tokens: Optional[int] = None
+    image_model: Optional[str] = None
+    api_key: Optional[str] = Field(default_factory=lambda: env_trim("ZENOVA_API_KEY"))
+
+    @model_validator(mode="before")
+    @classmethod
+    def _apply_env_base_url(cls, values: Any) -> Any:
+        env_base_url = env_trim("ZENOVA_BASE_URL")
+        if env_base_url and isinstance(values, dict):
+            return {**values, "base_url": env_base_url}
+        return values
+
+
 class Settings(BaseModel):
     model: ModelConfig
     backend: BackendConfig
     tools: Dict[str, ToolConfig]
     mcp_servers: Dict[str, MCPServerConfig] = Field(default_factory=dict)
+    zenova: ZenovaConfig = Field(default_factory=ZenovaConfig)
 
     def get_tool(self, name: str) -> ToolConfig:
         try:
@@ -472,6 +491,7 @@ def load_settings(config_path: Path | None = None) -> Settings:
         "backend": config_dict.get("backend", {}),
         "tools": {tool["name"]: tool for tool in config_dict.get("tools", [])},
         "mcp_servers": {srv["name"]: srv for srv in config_dict.get("mcp_servers", [])},
+        "zenova": config_dict.get("zenova") or {},
     }
     try:
         settings = Settings.model_validate(payload)  # type: ignore[attr-defined]

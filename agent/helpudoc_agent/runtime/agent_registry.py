@@ -31,6 +31,7 @@ from helpudoc_agent.middleware.implicit_input_guard import ImplicitInputGuardMid
 from helpudoc_agent.middleware.mcp_discovery import MCPDiscoveryMiddleware
 from ..configuration import Settings
 from ..gemini_chat import create_chat_google_generative_ai
+from ..zenova_chat import create_zenova_chat_model
 from ..state import WorkspaceState, AgentRuntimeState
 from ..tools_and_schemas import ToolFactory
 from ..tools.workspace.timeouts import env_int
@@ -53,6 +54,10 @@ from ..memory_store import UserScopedStoreBackend
 from ..run_checkpoints import BoundedMemorySaver
 
 logger = logging.getLogger(__name__)
+# Persona names the frontend sends (frontend/src/features/workspace/utils/personas.ts).
+ZENOVA_CHAT_MODE = "qwen-4"
+ZENOVA_IMAGE_MODE = "qwen-image-2.1"
+ZENOVA_MODES = frozenset({ZENOVA_CHAT_MODE, ZENOVA_IMAGE_MODE})
 
 # Conversation size (estimated tokens) at which SummarizationMiddleware compresses older
 # messages. HELPUDOC_SUMMARY_TRIGGER_TOKENS exists so a test cluster can trigger it in a
@@ -456,6 +461,8 @@ class AgentRegistry:
 
     def _resolve_mode(self, agent_name: str) -> str:
         name = (agent_name or "").strip().lower()
+        if name in ZENOVA_MODES:
+            return name
         if name.endswith(":pro") or name.endswith("-pro"):
             return "pro"
         if name.endswith(":lite") or name.endswith("-lite"):
@@ -476,9 +483,11 @@ class AgentRegistry:
         *,
         thinking_level: str | None = None,
         max_output_tokens: int | None = None,
+        provider: str = "gemini",
     ):
         cache_key = json.dumps(
             {
+                "provider": provider,
                 "model": model_name,
                 "thinking_level": thinking_level,
                 "max_output_tokens": max_output_tokens,
@@ -487,6 +496,10 @@ class AgentRegistry:
         )
         model = self._models.get(cache_key)
         if model is not None:
+            return model
+        if provider == "zenova":
+            model = create_zenova_chat_model(self.settings.zenova)
+            self._models[cache_key] = model
             return model
         cfg = self.settings.model
         model = create_chat_google_generative_ai(
@@ -597,7 +610,9 @@ class AgentRegistry:
             or context_payload.get("allow_script_runner")
             or context_payload.get("allowScriptRunner")
         )
-        system_prompt = GENERAL_SYSTEM_PROMPT
+        # Without this the model guesses its identity from tool text (e.g. "Gemini's built-in search").
+        running_model = self.settings.zenova.chat_model if mode == ZENOVA_CHAT_MODE else model_name
+        system_prompt = f"{GENERAL_SYSTEM_PROMPT}\n\nYou are running on the model `{running_model}`."
         if (
             workspace_state.context.get("workspace_mode") == "published_read_only"
             or workspace_state.context.get("can_write_workspace") is False
@@ -736,6 +751,7 @@ class AgentRegistry:
             model_name,
             thinking_level=thinking_level,
             max_output_tokens=max_output_tokens,
+            provider="zenova" if mode == ZENOVA_CHAT_MODE else "gemini",
         )
         interrupt_on = dict(self.settings.backend.interrupt_on or {})
         # request_plan_approval uses HelpUDoc's explicit interrupt tool so it can

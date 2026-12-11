@@ -14,6 +14,7 @@ from deepagents.backends.protocol import GlobResult, GrepResult, LsResult
 from deepagents.backends.utils import create_file_data, file_data_to_string
 from langgraph.store.base import BaseStore, Item
 from langgraph.store.memory import InMemoryStore
+from psycopg_pool import ConnectionPool
 
 logger = logging.getLogger(__name__)
 
@@ -186,7 +187,17 @@ class MemoryStoreManager:
                 "langgraph.store.postgres is unavailable. Install langgraph-checkpoint-postgres and psycopg[binary]."
             )
         conn_string = resolve_store_connection_string()
-        store_context = PostgresStore.from_conn_string(conn_string)
+        # A pool that checks each connection before use replaces one that a
+        # network hop dropped while idle (IPVS forgets idle TCP after 900s), so
+        # one dead connection can't fail every later read.
+        store_context = PostgresStore.from_conn_string(
+            conn_string,
+            pool_config={
+                "min_size": 1,
+                "max_size": 4,
+                "check": ConnectionPool.check_connection,
+            },
+        )
         store = store_context.__enter__()
         store.setup()
         self._store_context = store_context

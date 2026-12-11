@@ -41,7 +41,8 @@ RUN set -eux; \
   curl -fsSL "${OFFICECLI_URL}" -o /usr/local/bin/officecli; \
   echo "${EXPECTED_SHA}  /usr/local/bin/officecli" | sha256sum -c -; \
   chmod +x /usr/local/bin/officecli; \
-  officecli --version
+  # Without OFFICECLI_SKIP_UPDATE, this run replaces the pinned binary with the newest release.
+  OFFICECLI_SKIP_UPDATE=1 officecli --version
 
 # Copy dependency manifests first so `pip install` layer caches across code/skills changes.
 COPY agent/requirements*.txt /app/agent/

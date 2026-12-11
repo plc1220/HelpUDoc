@@ -1,0 +1,4 @@
+# Values for the jenkins/jenkins Helm chart 5.14.8 on zaku. See docs/zaku_CICD.md step 4.
+# edge-lvm isn't zaku's default StorageClass. Without this the controller PVC stays Pending.
+persistence:
+  storageClass: edge-lvm

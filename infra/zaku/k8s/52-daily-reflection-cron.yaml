@@ -5,6 +5,9 @@ metadata:
   namespace: helpudoc
 spec:
   schedule: "15 0 * * *"
+  # Same zone as ANALYTICS_TIMEZONE in helpudoc-config, so the job runs at
+  # 00:15 local time, just after the day it reports on ends.
+  timeZone: Asia/Kuala_Lumpur
   concurrencyPolicy: Forbid
   successfulJobsHistoryLimit: 3
   failedJobsHistoryLimit: 3

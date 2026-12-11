@@ -39,6 +39,7 @@ from helpudoc_agent.interrupt_payloads import (
     normalize_interrupt_payload_value,
     strip_interrupt_payload_marker,
 )
+from helpudoc_agent.zenova_image import stream_zenova_image
 from helpudoc_agent.langfuse_callbacks import (
     emit_langfuse_trace_payload,
     langfuse_langchain_callbacks,
@@ -56,7 +57,7 @@ from helpudoc_agent.plan_gates import (
     requested_dashboard_time_field,
     requested_dashboard_title,
 )
-from helpudoc_agent.runtime.agent_registry import AgentRegistry
+from helpudoc_agent.runtime.agent_registry import ZENOVA_IMAGE_MODE, AgentRegistry
 from helpudoc_agent.run_checkpoints import settle_run_thread
 from helpudoc_agent.run_work import PARTIAL_NOTE, bind_run_work, stopped_at_the_limit
 from helpudoc_agent.skills_registry import (
@@ -75,7 +76,7 @@ from helpudoc_agent.tools_and_schemas import GeminiClientManager
 from helpudoc_agent.utils import SourceTracker
 from helpudoc_agent.written_tool_call import is_written_tool_call, may_be_written_tool_call
 
-from ..auth_context import extract_agent_request_context
+from ..auth_context import extract_agent_request_context, require_internal_user_context
 from ..constants import (
     _ASSISTANT_ROLES,
     _CODE_AUDIT_INPUT_MAX_CHARS,
@@ -293,6 +294,12 @@ def _research_source_contract_error(
     )
 
 
+def reasoning_delta_text(block: Any) -> str:
+    """Return the reasoning text of a v3 `reasoning-delta` content block, else ''."""
+    if not isinstance(block, dict) or block.get("type") != "reasoning-delta":
+        return ""
+    reasoning = block.get("reasoning")
+    return reasoning if isinstance(reasoning, str) else ""
 
 
 _UNREADABLE_FILE_ERRORS = (
@@ -323,6 +330,8 @@ def _tool_start_event(name: str, preview: str) -> Dict[str, Any]:
     if name in _CODE_AUDIT_TOOL_NAMES and preview:
         event["auditInput"] = preview[:_CODE_AUDIT_INPUT_MAX_CHARS]
     return event
+
+
 async def _emit_progress(
     handler,
     phase: str,
@@ -1731,6 +1740,11 @@ def register_chat_routes(
                 handler._v3_text_blocks[block_key] = ""
                 handler._v3_held_text[block_key] = ""
                 return False
+            if method == "content-block-delta":
+                thought = reasoning_delta_text(_content_block_payload(event))
+                if thought:
+                    await handler._emit({"type": "thought", "content": thought})
+                    return False
             text = _content_block_text(event)
             text = strip_interrupt_payload_marker(text)
             if method == "content-block-delta":
@@ -3275,6 +3289,26 @@ def register_chat_routes(
 
     @app.post("/agents/{agent_name}/workspace/{workspace_id}/chat/stream")
     async def chat_stream(agent_name: str, workspace_id: str, chat_request: ChatRequest, request: Request):
+        if registry._resolve_mode(agent_name) == ZENOVA_IMAGE_MODE:
+            # Image-only mode: no agent graph or tool guards, so check the agent JWT
+            # the way routes/documents.py does before writing into the workspace.
+            image_context = require_internal_user_context(request, agent_jwt_secret=agent_jwt_secret)
+            if str(image_context.get("workspace_id") or "") != workspace_id:
+                raise HTTPException(status_code=403, detail="Agent context does not allow this workspace")
+            if image_context.get("can_write_workspace") is False:
+                raise HTTPException(status_code=403, detail="This workspace is read-only")
+            image_events = stream_zenova_image(
+                settings.zenova,
+                settings.backend.workspace_root / workspace_id,
+                workspace_id,
+                chat_request.message,
+            )
+
+            async def _image_lines():
+                async for image_event in image_events:
+                    yield _json_line(image_event)
+
+            return StreamingResponse(_image_lines(), media_type="application/jsonl")
         try:
             initial_context = _seed_initial_skill_context(_extract_request_context(request), chat_request)
             runtime = await registry.get_or_create(agent_name, workspace_id, initial_context=initial_context)

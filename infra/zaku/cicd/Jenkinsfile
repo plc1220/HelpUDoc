@@ -1,0 +1,227 @@
+// Builds the four HelpUDoc images on zaku, pushes them to Harbor, smoke-tests
+// them, and writes the deploy to the zaku-deploy branch. Argo CD deploys that
+// branch. See docs/zaku_CICD.md step 4.
+
+def REG = '10.3.100.105:10043/helpudoc'
+// Only Jenkins writes this branch. It holds infra/zaku/k8s from one source
+// commit, with the image tags filled in, so code and YAML go live together.
+def DEPLOY_BRANCH = 'zaku-deploy'
+// Every path the four Dockerfiles copy from. A commit that changes none of
+// them reuses the images that are live now.
+def IMAGE_INPUTS = 'backend frontend agent packages skills plugins .dockerignore'
+
+// properties() replaces the job's settings on every run, so the poll trigger
+// lives here. A trigger set in the job UI would disappear after the first run.
+properties([
+    disableConcurrentBuilds(),
+    pipelineTriggers([pollSCM('H/5 * * * *')]), //MEAT: how often Jenkins checks git
+    parameters([
+        booleanParam(name: 'FORCE_BUILD', defaultValue: false,
+            description: 'Build new images even if the image inputs are unchanged.'),
+        string(name: 'PROMOTE_SHA', defaultValue: '', trim: true,
+            description: 'Release owner only. Enter the full approved master SHA to publish after required checks pass. Leave blank for build and smoke tests only.'),
+    ]),
+])
+
+def buildPod = '''
+apiVersion: v1
+kind: Pod
+spec:
+  containers:
+    - name: buildkit
+      image: moby/buildkit:v0.35.1-rootless
+      args: ["--oci-worker-no-process-sandbox", "--config", "/etc/buildkit/buildkitd.toml"]
+      env:
+        - name: BUILDKIT_HOST
+          value: unix:///run/user/1000/buildkit/buildkitd.sock
+        - name: DOCKER_CONFIG
+          value: /home/user/.docker-harbor
+        # buildctl, not buildkitd, fetches Harbor's login token, and it only
+        # reads the system CAs, not buildkitd.toml. This adds harbor-ca.crt.
+        - name: SSL_CERT_DIR
+          value: /etc/ssl/certs:/etc/buildkit
+      securityContext:
+        # Rootless BuildKit creates user and mount namespaces, which the
+        # default seccomp profile blocks.
+        seccompProfile:
+          type: Unconfined
+      volumeMounts:
+        - name: buildkitd-config
+          mountPath: /etc/buildkit
+          readOnly: true
+        - name: harbor-push
+          mountPath: /home/user/.docker-harbor
+          readOnly: true
+        - name: buildkit-state
+          mountPath: /home/user/.local/share/buildkit
+  volumes:
+    - name: buildkitd-config
+      configMap:
+        name: buildkitd-config
+    - name: harbor-push
+      secret:
+        secretName: harbor-push
+        items:
+          - key: .dockerconfigjson
+            path: config.json
+    - name: buildkit-state
+      emptyDir: {}
+'''
+
+// Same Dockerfiles and build args as .github/workflows/deploy-gke.yml.
+// buildctl adds no attestation manifests unless asked. Harbor 2.6 can't store
+// them (docs/zaku_CICD.md, step 3 BACKLOG).
+def buildImage(String name, String dockerfile, List<String> buildArgs) {
+    def args = buildArgs.collect { "--opt \"build-arg:${it}\"" }.join(' ')
+    def cache = "\$REG/helpudoc-buildcache-${name}:buildcache"
+    sh """
+        buildctl build \\
+          --frontend dockerfile.v0 \\
+          --local context=. --local dockerfile=. \\
+          --opt filename=${dockerfile} \\
+          --opt platform=linux/amd64 \\
+          ${args} \\
+          --import-cache type=registry,ref=${cache} \\
+          --export-cache type=registry,ref=${cache},mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true \\
+          --output type=image,name=\$REG/helpudoc-${name}:\$TAG,push=true
+    """
+}
+
+def src = ''        // the source commit this run deploys
+def srcBranch = ''
+def tag = ''        // the image tag the deploy uses: src if built, else the live tag
+def needBuild = false
+def approvedSha = (params.PROMOTE_SHA ?: '').trim()
+
+podTemplate(yaml: buildPod) {
+    node(POD_LABEL) {
+        stage('Decide') {
+            def scmVars = checkout(scm)
+            src = scmVars.GIT_COMMIT
+            srcBranch = scmVars.GIT_BRANCH
+            if (approvedSha && (srcBranch != 'origin/master' || approvedSha != src)) {
+                error('Promotion requires the approved full SHA of the exact master checkout.')
+            }
+            // The live tag is the backend tag on the deploy branch. All four
+            // images always share one tag. Empty if the branch doesn't exist yet.
+            def live = sh(returnStdout: true, script: """
+                git fetch -q origin +refs/heads/${DEPLOY_BRANCH}:refs/remotes/origin/${DEPLOY_BRANCH} || exit 0
+                git show origin/${DEPLOY_BRANCH}:infra/zaku/k8s/50-app.yaml \\
+                  | grep -oE 'helpudoc-backend:[0-9a-f]{40}' | head -n1 | cut -d: -f2
+            """).trim()
+            def unchanged = live && sh(returnStatus: true,
+                script: "git cat-file -e ${live}^{commit} && git diff --quiet ${live} ${src} -- ${IMAGE_INPUTS}") == 0
+            needBuild = params.FORCE_BUILD || !unchanged
+            tag = needBuild ? src : live
+            echo(needBuild ? "Building images ${tag}" : "No image input changed since ${live}. Reusing those images.")
+        }
+        if (needBuild) {
+            stage('Build') {
+                container('buildkit') {
+                    withEnv(["REG=${REG}", "TAG=${tag}"]) {
+                        sh 'timeout 60 sh -c "until buildctl debug workers >/dev/null 2>&1; do sleep 1; done"'
+                        withCredentials([string(credentialsId: 'vite-google-client-id', variable: 'VITE_GOOGLE_CLIENT_ID')]) {
+                            parallel(
+                                'backend': { buildImage('backend', 'backend/Dockerfile.gke', []) },
+                                'frontend': { buildImage('frontend', 'frontend/Dockerfile.gke',
+                                    ['VITE_GOOGLE_CLIENT_ID=$VITE_GOOGLE_CLIENT_ID', 'VITE_AUTH_MODE=hybrid']) },
+                                'agent': { buildImage('agent', 'agent/Dockerfile.gke', ['GIT_COMMIT=$TAG']) },
+                                'inline-sandbox': { buildImage('inline-sandbox', 'agent/Dockerfile.sandbox', []) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The same checks GKE runs after its build, in pods started from the new images.
+if (needBuild) {
+    def smokePod = """
+apiVersion: v1
+kind: Pod
+spec:
+  imagePullSecrets:
+    - name: harbor-pull
+  containers:
+    - name: agent
+      image: ${REG}/helpudoc-agent:${tag}
+      command: ["sleep", "infinity"]
+    - name: sandbox
+      image: ${REG}/helpudoc-inline-sandbox:${tag}
+      command: ["sleep", "infinity"]
+"""
+    podTemplate(yaml: smokePod) {
+        node(POD_LABEL) {
+            stage('Smoke') {
+                container('agent') {
+                    sh '''
+                        cd /app/agent
+                        python scripts/smoke_import.py
+                        officecli --version
+                        python scripts/smoke_officecli.py
+                        python scripts/smoke_office_preview.py
+                    '''
+                }
+                container('sandbox') {
+                    sh 'python -c "from docx import Document; assert Document is not None"'
+                }
+            }
+        }
+    }
+}
+
+// Argo CD only reads git, so deploying means a commit on the deploy branch.
+// A failed build or smoke test stops the run before this, so nothing from
+// that source commit goes live, its YAML included.
+if (approvedSha) {
+    podTemplate(yaml: '''
+apiVersion: v1
+kind: Pod
+spec:
+  containers:
+    - name: release-check
+      image: python:3.13-slim
+      command: ["sleep", "infinity"]
+''') {
+        node(POD_LABEL) {
+            stage('Verify required GitHub checks') {
+                checkout scm
+                withEnv(["SRC=${src}"]) {
+                    sh 'git checkout --detach "$SRC"'
+                    container('release-check') {
+                        sh 'python infra/zaku/cicd/check-release.py "$SRC"'
+                    }
+                }
+            }
+        }
+    }
+    podTemplate {
+        node(POD_LABEL) {
+            stage('Write zaku-deploy') {
+                checkout scm
+                withEnv(["REG_RE=${REG.replace('.', '\\.')}", "SRC=${src}", "SRC_BRANCH=${srcBranch}",
+                         "TAG=${tag}", "DEPLOY_BRANCH=${DEPLOY_BRANCH}"]) {
+                    withCredentials([gitUsernamePassword(credentialsId: 'github-helpudoc', gitToolName: 'Default')]) {
+                        sh '''
+                            set -eu
+                            git config user.name zaku-jenkins
+                            git config user.email zaku-jenkins@localhost
+                            git fetch -q origin "$DEPLOY_BRANCH"
+                            git checkout -q -B deploy FETCH_HEAD
+                            # Replace the whole folder, so deleted files go too.
+                            git rm -rq infra/zaku/k8s
+                            git checkout "$SRC" -- infra/zaku/k8s
+                            sed -i -E "s#($REG_RE/helpudoc-[a-z-]+):[0-9a-f]{40}#\\1:$TAG#" infra/zaku/k8s/*.yaml
+                            git add -A infra/zaku/k8s
+                            if git diff --cached --quiet; then echo "$DEPLOY_BRANCH already matches $SRC"; exit 0; fi
+                            git commit -qm "deploy $(echo "$SRC" | cut -c1-8)" -m "Source: $SRC_BRANCH $SRC" -m "Images: $TAG"
+                            git push origin "HEAD:$DEPLOY_BRANCH"
+                        '''
+                    }
+                }
+            }
+        }
+    }
+}

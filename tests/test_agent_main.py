@@ -73,6 +73,9 @@ class RegistryStub:
     def set_runtime(self, agent_name: str, workspace_id: str, runtime):
         self.runtimes[(agent_name, workspace_id)] = runtime
 
+    def _resolve_mode(self, agent_name: str) -> str:
+        return agent_name
+
     async def get_or_create(self, agent_name: str, workspace_id: str, initial_context=None):
         key = (agent_name, workspace_id)
         if key not in self.runtimes:
@@ -725,6 +728,7 @@ def client_with_stubs(monkeypatch):
 
         agent_registry_stub = ModuleType("helpudoc_agent.runtime.agent_registry")
         agent_registry_stub.AgentRegistry = RegistryStub
+        agent_registry_stub.ZENOVA_IMAGE_MODE = "qwen-image-2.1"
         sys.modules["helpudoc_agent.runtime.agent_registry"] = agent_registry_stub
 
         tools_stub = ModuleType("helpudoc_agent.tools_and_schemas")
@@ -1529,6 +1533,7 @@ def test_skill_contract_endpoint_reports_loaded_dashboard_policy(monkeypatch, tm
 
         agent_registry_stub = ModuleType("helpudoc_agent.runtime.agent_registry")
         agent_registry_stub.AgentRegistry = RegistryStub
+        agent_registry_stub.ZENOVA_IMAGE_MODE = "qwen-image-2.1"
         sys.modules["helpudoc_agent.runtime.agent_registry"] = agent_registry_stub
 
         tools_stub = ModuleType("helpudoc_agent.tools_and_schemas")

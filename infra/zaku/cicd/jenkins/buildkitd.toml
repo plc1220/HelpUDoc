@@ -1,0 +1,7 @@
+# BuildKit settings for the Jenkins build pod. See docs/zaku_CICD.md step 4.
+# harbor-ca.crt is ZStack's CA from /etc/containerd/certs.d/10.3.100.105:10043/ca.crt
+# on the zaku node. It isn't in git. Both files go into the hand-made ConfigMap
+# buildkitd-config in namespace jenkins, so BuildKit checks Harbor's certificate
+# the same way containerd does.
+[registry."10.3.100.105:10043"]
+  ca = ["/etc/buildkit/harbor-ca.crt"]

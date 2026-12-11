@@ -14,6 +14,11 @@ model:
   project: my-rd-coe-demo-gen-ai
   location: global
   use_vertex_ai: true
+zenova:
+  base_url: http://10.3.100.103:30088/api/v1/agent-gateway/openai/v1  # ZENOVA_BASE_URL overrides; ZENOVA_API_KEY comes from env
+  chat_model: Qwen/Qwen4-35B-A3B-FP8-3t21
+  chat_max_output_tokens: 16384
+  image_model: Qwen/Qwen-Image-2.1-3wrr
 backend:
   workspace_root: backend/workspaces
   virtual_mode: true
