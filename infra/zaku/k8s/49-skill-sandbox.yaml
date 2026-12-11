@@ -223,9 +223,10 @@ spec:
     - expression: >-
         object.spec.template.spec.volumes.all(volume, has(volume.emptyDir))
       message: Inline sandbox Jobs may use only emptyDir volumes.
-    - expression: >-
-        size(object.spec.template.spec.containers) == 1 &&
-        object.spec.template.spec.containers.all(container,
+    # |- keeps this text exactly as written. Kustomize rewrites a >- block
+    # with indented lines and adds a blank line, which changes the live object.
+    - expression: |-
+        size(object.spec.template.spec.containers) == 1 && object.spec.template.spec.containers.all(container,
           container.name == 'runner' &&
           container.image.startsWith('10.3.100.105:10043/helpudoc/helpudoc-inline-sandbox:') &&
           container.command == ['python', '/opt/helpudoc/sandbox_supervisor.py'] &&
