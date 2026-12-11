@@ -18,7 +18,7 @@ spec:
           restartPolicy: Never
           containers:
             - name: reflection-job
-              image: 10.3.100.105:10043/helpudoc/helpudoc-backend:53420a02f6311a499c1a05d96e7dd00dcd8223ad
+              image: 10.3.100.105:10043/helpudoc/helpudoc-backend:1804af1d97d26e5addc591f88f4b3adbe7fef1d1
               command:
                 - /bin/sh
                 - -lc
