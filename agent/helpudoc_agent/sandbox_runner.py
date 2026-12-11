@@ -8,6 +8,7 @@ import io
 import json
 import logging
 import os
+import re
 from pathlib import Path
 import shutil
 import stat
@@ -17,7 +18,7 @@ import tarfile
 import tempfile
 import threading
 import time
-from typing import Any, Iterable, Iterator, List, Sequence
+from typing import Any, Iterable, Iterator, List, Mapping, Sequence
 from uuid import uuid4
 
 from .config.env import load_sandbox_k8s_env
@@ -27,6 +28,9 @@ from .skills_registry import SkillMetadata, SkillSandboxScript, find_skill_for_c
 from .state import WorkspaceState
 
 logger = logging.getLogger(__name__)
+
+# Writable /tmp for sandbox pods (LibreOffice). Counts toward the ephemeral-storage limit.
+SANDBOX_TMP_SIZE_LIMIT = "256Mi"
 
 # --- Inline sandbox limits (Gate B, section 6.2 of the execution spec) -------
 INLINE_RUN_ID_PREFIX = "inline-"
@@ -42,7 +46,9 @@ INLINE_DEFAULT_TIMEOUT_SECONDS = 120
 INLINE_MAX_TIMEOUT_SECONDS = 300
 INLINE_MAX_STDOUT_BYTES = 64 * 1024
 INLINE_MAX_STDERR_BYTES = 32 * 1024
-INLINE_MAX_EXECUTIONS_PER_AGENT_RUN = 2
+# Ten, not five: a multi-step sheet task used all five and the run then failed. Each run is
+# one short Job, and INLINE_MAX_ACTIVE_JOBS_PER_WORKSPACE and the global ceiling bound load.
+INLINE_MAX_EXECUTIONS_PER_AGENT_RUN = 10
 INLINE_MAX_ACTIVE_JOBS_PER_WORKSPACE = 1
 INLINE_DEFAULT_GLOBAL_JOB_CEILING = 4
 INLINE_STALE_RUN_DIR_AGE_SECONDS = 3600
@@ -213,7 +219,10 @@ def _resolve_skill(
         if isinstance(active_scope, dict):
             active_skill_id = str(active_scope.get("skill_id") or "").strip()
     if not active_skill_id:
-        raise SandboxExecutionError("Load a skill before running a skill script.")
+        raise SandboxExecutionError(
+            "SKILL_NOT_LOADED: Load a skill before running a skill script. If no loaded skill needs Python, do not call "
+            "this tool again in this run: use inspect_document, search_document or eval instead."
+        )
     skill = find_skill_for_context(skills_root, active_skill_id, workspace_state.context)
     if skill is None:
         raise SandboxExecutionError(f"Active skill '{active_skill_id}' was not found in the skills registry.")
@@ -381,6 +390,9 @@ def build_sandbox_job_manifest(
                 "spec": {
                     "restartPolicy": "Never",
                     "automountServiceAccountToken": False,
+                    # No service host/port variables for the cluster's services. The
+                    # network is closed anyway; this keeps the addresses out of the code.
+                    "enableServiceLinks": False,
                     # The workspace PVC is ReadWriteOnce. Keep sandbox jobs on the
                     # same node as the app pod that already mounts that volume.
                     "affinity": {
@@ -448,7 +460,15 @@ def build_sandbox_job_manifest(
                                     "mountPath": "/workspace",
                                     "subPath": safe_workspace_id,
                                     "readOnly": True,
-                                }
+                                },
+                                {
+                                    # LibreOffice puts its pipe in /tmp, a fixed path that
+                                    # ignores TMPDIR. The root file system is read-only, so
+                                    # without this mount soffice exits with "no valid pipe
+                                    # path found" and the xlsx recalc script always fails.
+                                    "name": "sandbox-tmp",
+                                    "mountPath": "/tmp",
+                                },
                             ],
                         }
                     ],
@@ -456,7 +476,11 @@ def build_sandbox_job_manifest(
                         {
                             "name": "sandbox-workspace",
                             "persistentVolumeClaim": {"claimName": sandbox_config.workspace_pvc},
-                        }
+                        },
+                        {
+                            "name": "sandbox-tmp",
+                            "emptyDir": {"sizeLimit": SANDBOX_TMP_SIZE_LIMIT},
+                        },
                     ],
                 },
             },
@@ -770,6 +794,11 @@ def _inline_job_slot(workspace_id: str, *, global_ceiling: int) -> Iterator[None
                 _INLINE_ACTIVE_JOBS.pop(key, None)
 
 
+def inline_executions_left(workspace_state: WorkspaceState) -> int:
+    used = int(workspace_state.context.get(INLINE_EXECUTIONS_CONTEXT_KEY) or 0)
+    return max(0, INLINE_MAX_EXECUTIONS_PER_AGENT_RUN - used)
+
+
 def _reserve_inline_execution(workspace_state: WorkspaceState) -> None:
     with _INLINE_JOB_LOCK:
         used = int(workspace_state.context.get(INLINE_EXECUTIONS_CONTEXT_KEY) or 0)
@@ -806,14 +835,8 @@ def _normalize_inline_outputs(
     output_paths: Iterable[str] | None,
     *,
     workspace_available: bool = False,
-    require_explicit: bool = True,
 ) -> List[Path]:
     raw_items = [str(item) for item in (output_paths or [])]
-    if not raw_items and require_explicit:
-        raise SandboxExecutionError(
-            "INLINE_OUTPUTS_REQUIRED: inline_code requires explicit output_paths; only declared "
-            "outputs are published."
-        )
     if len(raw_items) > INLINE_MAX_OUTPUT_FILES:
         raise SandboxExecutionError(
             f"INLINE_OUTPUT_LIMIT_EXCEEDED: at most {INLINE_MAX_OUTPUT_FILES} output paths are allowed."
@@ -855,15 +878,46 @@ def _normalize_inline_inputs(
         )
     normalized: List[str] = []
     for raw in raw_items:
+        # The agent's file tools show workspace files as "/name" (the workspace root). Accept
+        # that form, as declared scripts do (_safe_workspace_path); traversal is still refused.
         cleaned = _normalize_inline_workspace_path(
             raw,
             field="input_paths",
             workspace_available=workspace_available,
-        )
+        ).lstrip("/")
         if not _is_relative_safe(cleaned):
             raise SandboxExecutionError(f"Input path is outside the workspace: {raw}")
         normalized.append(cleaned)
     return normalized
+
+
+_MISSING_FILE_RE = re.compile(r"No such file or directory: '([^']+)'")
+
+
+def inline_missing_file_hint(error_text: str, staged_inputs: Mapping[str, str]) -> str:
+    """Recommend the path that PVC staging put in the sandbox working directory."""
+    match = _MISSING_FILE_RE.search(error_text or "")
+    if not match:
+        return ""
+    missing = match.group(1)
+    candidate = Path(missing.removeprefix("/workspace/").lstrip("/"))
+    staged = staged_inputs.get(candidate.as_posix())
+    if staged is None and len(candidate.parts) == 1:
+        matches = {path for original, path in staged_inputs.items() if Path(original).name == candidate.name}
+        if len(matches) > 1:
+            return ""
+        staged = next(iter(matches), None)
+    if staged is not None:
+        if not Path(missing).is_absolute() and Path(missing).as_posix() == staged:
+            return ""
+        return (
+            f"INLINE_INPUT_PATH_HINT: '{missing}' is staged in the working directory. Open "
+            f"'{staged}' as a relative path."
+        )
+    return (
+        f"INLINE_INPUT_PATH_HINT: '{missing}' was not staged. Add the workspace file to "
+        "input_paths and open it by its relative name in the working directory."
+    )
 
 
 def _resolve_inline_timeout(timeout_seconds: int | float | None) -> int:
@@ -888,7 +942,7 @@ def _stage_inline_run(
     inline_code: str,
     input_paths: Sequence[str],
     output_paths: Sequence[Path],
-) -> tuple[str, Path, str]:
+) -> tuple[str, Path, str, dict[str, str]]:
     source = str(inline_code or "")
     if not source.strip():
         raise SandboxExecutionError("inline_code cannot be empty.")
@@ -902,6 +956,7 @@ def _stage_inline_run(
 
     output_keys = {item.as_posix() for item in output_paths}
     staged_sources: list[tuple[Path, Path, bool]] = []
+    staged_inputs: dict[str, str] = {}
     copied_names: set[str] = set()
     for raw_input in input_paths:
         source_file = _safe_workspace_path(workspace_state.root_path, raw_input)
@@ -912,6 +967,7 @@ def _stage_inline_run(
         if key in copied_names:
             raise SandboxExecutionError(f"Input staging path collision is not allowed: {key}")
         copied_names.add(key)
+        staged_inputs[input_rel.as_posix()] = key
         staged_sources.append((source_file, staged_rel, in_place))
 
     run_id = f"{INLINE_RUN_ID_PREFIX}{uuid4().hex}"
@@ -944,7 +1000,7 @@ def _stage_inline_run(
         _remove_inline_run_dir(run_dir)
         raise
 
-    return run_id, run_dir, source_sha256
+    return run_id, run_dir, source_sha256, staged_inputs
 
 
 def _assert_no_symlink_components(run_dir: Path, relative: Path) -> None:
@@ -1648,6 +1704,9 @@ def build_inline_sandbox_job_manifest(
                 "spec": {
                     "restartPolicy": "Never",
                     "automountServiceAccountToken": False,
+                    # No service host/port variables for the cluster's services. The
+                    # network is closed anyway; this keeps the addresses out of the code.
+                    "enableServiceLinks": False,
                     # The run directory lives on the same ReadWriteOnce PVC.
                     "affinity": {
                         "podAffinity": {
@@ -1706,7 +1765,15 @@ def build_inline_sandbox_job_manifest(
                                     "name": "sandbox-workspace",
                                     "mountPath": "/sandbox",
                                     "subPath": f"{safe_workspace_id}/sandbox-runs/{safe_run_id}",
-                                }
+                                },
+                                {
+                                    # LibreOffice puts its pipe in /tmp, a fixed path that
+                                    # ignores TMPDIR. The root file system is read-only, so
+                                    # without this mount soffice exits with "no valid pipe
+                                    # path found" and the xlsx recalc script always fails.
+                                    "name": "sandbox-tmp",
+                                    "mountPath": "/tmp",
+                                },
                             ],
                         }
                     ],
@@ -1714,7 +1781,11 @@ def build_inline_sandbox_job_manifest(
                         {
                             "name": "sandbox-workspace",
                             "persistentVolumeClaim": {"claimName": sandbox_config.workspace_pvc},
-                        }
+                        },
+                        {
+                            "name": "sandbox-tmp",
+                            "emptyDir": {"sizeLimit": SANDBOX_TMP_SIZE_LIMIT},
+                        },
                     ],
                 },
             },
@@ -1731,6 +1802,7 @@ def _run_inline_python_via_object_store(
     inline_code: str,
     input_paths: Sequence[str],
     output_paths: Sequence[Path],
+    read_only: bool,
     timeout_seconds: int,
     global_ceiling: int,
     batch_api: Any,
@@ -1756,11 +1828,14 @@ def _run_inline_python_via_object_store(
             input_bundle = temporary / "input.tar"
             result_bundle = temporary / "result.tar"
             extracted_result = temporary / "result"
+            # The existing supervisor excludes its control directory from the workspace delta.
+            # Selecting only that directory keeps scratch changes out of the result bundle.
+            publication_filter = [Path(CONTROL_DIR_NAME)] if read_only else output_paths
             source_sha256, baseline = _create_inline_input_bundle(
                 workspace_state=workspace_state,
                 inline_code=inline_code,
                 input_paths=input_paths,
-                output_paths=output_paths,
+                output_paths=publication_filter,
                 run_id=run_id,
                 destination=input_bundle,
                 timeout_seconds=timeout_seconds,
@@ -1830,14 +1905,16 @@ def _run_inline_python_via_object_store(
                 result_bundle,
                 extracted_result,
             )
-            outputs, deleted = _publish_inline_workspace_delta(
-                workspace_state=workspace_state,
-                manifest=result_manifest,
-                extracted_files=extracted_files,
-                baseline=baseline,
-                run_id=run_id,
-                source_sha256=source_sha256,
-            )
+            outputs, deleted = [], []
+            if not read_only:
+                outputs, deleted = _publish_inline_workspace_delta(
+                    workspace_state=workspace_state,
+                    manifest=result_manifest,
+                    extracted_files=extracted_files,
+                    baseline=baseline,
+                    run_id=run_id,
+                    source_sha256=source_sha256,
+                )
             return SandboxRunResult(
                 run_id=run_id,
                 job_name=job_name,
@@ -1864,6 +1941,7 @@ def run_inline_python_in_kubernetes(
     inline_code: str,
     input_paths: Iterable[str] | None = None,
     output_paths: Iterable[str] | None = None,
+    read_only: bool = False,
     timeout_seconds: int | None = None,
     batch_api: Any | None = None,
     core_api: Any | None = None,
@@ -1886,8 +1964,9 @@ def run_inline_python_in_kubernetes(
     normalized_outputs = _normalize_inline_outputs(
         output_paths,
         workspace_available=workspace_available,
-        require_explicit=not workspace_available,
     )
+    if read_only and normalized_outputs:
+        raise SandboxExecutionError("SKILL_SANDBOX_REQUEST_INVALID: read_only requires empty output_paths.")
     effective_timeout = _resolve_inline_timeout(timeout_seconds)
     global_ceiling = inline_global_job_ceiling()
 
@@ -1901,6 +1980,7 @@ def run_inline_python_in_kubernetes(
             inline_code=inline_code,
             input_paths=normalized_inputs,
             output_paths=normalized_outputs,
+            read_only=read_only,
             timeout_seconds=effective_timeout,
             global_ceiling=global_ceiling,
             batch_api=batch_api,
@@ -1910,7 +1990,7 @@ def run_inline_python_in_kubernetes(
         )
 
     cleanup_stale_inline_run_dirs(workspace_state)
-    run_id, run_dir, source_sha256 = _stage_inline_run(
+    run_id, run_dir, source_sha256, staged_inputs = _stage_inline_run(
         workspace_state=workspace_state,
         inline_code=inline_code,
         input_paths=normalized_inputs,
@@ -1937,16 +2017,22 @@ def run_inline_python_in_kubernetes(
         with _inline_job_slot(workspace_state.workspace_id, global_ceiling=global_ceiling):
             try:
                 batch_api.create_namespaced_job(namespace=sandbox_config.namespace, body=manifest)
-                stdout, stderr = _wait_for_job(
-                    batch_api,
-                    core_api,
-                    namespace=sandbox_config.namespace,
-                    job_name=job_name,
-                    timeout_seconds=effective_timeout,
-                    poll_interval_seconds=sandbox_config.poll_interval_seconds,
-                    max_stdout_bytes=INLINE_MAX_STDOUT_BYTES,
-                    max_stderr_bytes=INLINE_MAX_STDERR_BYTES,
-                )
+                try:
+                    stdout, stderr = _wait_for_job(
+                        batch_api,
+                        core_api,
+                        namespace=sandbox_config.namespace,
+                        job_name=job_name,
+                        timeout_seconds=effective_timeout,
+                        poll_interval_seconds=sandbox_config.poll_interval_seconds,
+                        max_stdout_bytes=INLINE_MAX_STDOUT_BYTES,
+                        max_stderr_bytes=INLINE_MAX_STDERR_BYTES,
+                    )
+                except SandboxExecutionError as exc:
+                    hint = inline_missing_file_hint(str(exc), staged_inputs)
+                    if hint:
+                        raise SandboxExecutionError(f"{hint}\n\n{exc}") from exc
+                    raise
             finally:
                 try:
                     batch_api.delete_namespaced_job(
@@ -1980,6 +2066,7 @@ def run_inline_python(
     inline_code: str,
     input_paths: Iterable[str] | None = None,
     output_paths: Iterable[str] | None = None,
+    read_only: bool = False,
     timeout_seconds: int | None = None,
 ) -> SandboxRunResult:
     if not inline_sandbox_enabled():
@@ -1999,6 +2086,7 @@ def run_inline_python(
         inline_code=inline_code,
         input_paths=input_paths or [],
         output_paths=output_paths or [],
+        read_only=read_only,
         timeout_seconds=timeout_seconds,
     )
 
@@ -2013,6 +2101,7 @@ def run_skill_python_script(
     args: Iterable[str] | None = None,
     inline_code: str | None = None,
     output_paths: Iterable[str] | None = None,
+    read_only: bool = False,
     timeout_seconds: int | None = None,
 ) -> SandboxRunResult:
     has_script = bool(str(script_name or "").strip())
@@ -2033,9 +2122,12 @@ def run_skill_python_script(
             inline_code=str(inline_code),
             input_paths=input_paths or [],
             output_paths=output_paths or [],
+            read_only=read_only,
             timeout_seconds=timeout_seconds,
         )
 
+    if read_only:
+        raise SandboxExecutionError("read_only is only supported for inline_code runs.")
     if list(output_paths or []):
         raise SandboxExecutionError(
             "output_paths is only supported for inline_code runs; declared scripts publish their "

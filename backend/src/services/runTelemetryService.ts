@@ -1,6 +1,8 @@
 import { Knex } from 'knex';
 import { DatabaseService } from './databaseService';
 import { jsonbParam } from '../lib/jsonb';
+import { capToolEventText } from '../lib/toolEventSummary';
+import type { ToolOutputAuditRecord, ToolOutputAuditStored } from './toolOutputAudit';
 
 export type AgentRunTelemetryStatus =
   | 'queued'
@@ -190,6 +192,42 @@ export class RunTelemetryService {
       toolErrorCount: Number(summary?.toolErrorCount || 0),
       maxEventIndex: Number(eventRow?.maxEventIndex || 0),
     };
+  }
+
+  /** Link verified audit storage and compact the exact fallback row atomically. */
+  async recordToolOutputAudit(record: ToolOutputAuditRecord, stored: ToolOutputAuditStored): Promise<void> {
+    const event = this.db('agent_run_tool_events')
+      .where({
+        runId: record.runId,
+        eventIndex: record.eventIndex,
+        workspaceId: record.workspaceId,
+        toolName: record.toolName,
+        eventType: record.eventType,
+      })
+      .whereNull('outputRef');
+    const pointer = { outputRef: stored.key, outputSha256: stored.sha256, outputBytes: stored.bytes };
+    if (record.eventType === 'start') {
+      // This object contains code, not the normal tool-start preview in this row.
+      await event.update(pointer);
+      return;
+    }
+    const preview = capToolEventText(record.content);
+    if (preview === record.content) {
+      // A short output already fits the preview; still match the exact result.
+      await event.where('summary', record.content).update(pointer);
+      return;
+    }
+    // Compare the archived hash in SQL instead of moving a large result back into
+    // the backend or retransmitting it as a query parameter. A different row/result
+    // must not be replaced by this pointer.
+    await event
+      .whereRaw('encode(sha256(convert_to(??, ?)), ?) = ?', ['summary', 'UTF8', 'hex', stored.sha256])
+      .whereRaw("(?? ->> 'content') = ??", ['payload', 'summary'])
+      .update({
+        ...pointer,
+        summary: preview,
+        payload: this.db.raw("jsonb_set(??, '{content}', ?::jsonb, false)", ['payload', JSON.stringify(preview)]),
+      });
   }
 
   async appendToolEvent(input: AgentRunToolEventInput): Promise<void> {

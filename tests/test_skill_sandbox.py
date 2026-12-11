@@ -16,6 +16,9 @@ from agent.helpudoc_agent import sandbox_runner
 from agent.helpudoc_agent.sandbox_runner import (
     INLINE_ENTRYPOINT_NAME,
     INLINE_MAX_EXECUTIONS_PER_AGENT_RUN,
+    SANDBOX_TMP_SIZE_LIMIT,
+    _normalize_inline_inputs,
+    inline_missing_file_hint,
     INLINE_MAX_SOURCE_BYTES,
     INLINE_RUN_MARKER_NAME,
     InlineSandboxDisabledError,
@@ -781,17 +784,75 @@ def test_inline_requires_an_active_skill(tmp_path: Path, monkeypatch: pytest.Mon
         )
 
 
-def test_inline_requires_explicit_output_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_inline_read_only_run_needs_no_output_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Read-only analysis reports on stdout. Nothing is published without a listed path.
     _enable_inline(monkeypatch)
     skills_root, workspace = _inline_workspace(tmp_path)
 
-    with pytest.raises(SandboxExecutionError, match="INLINE_OUTPUTS_REQUIRED"):
+    result = run_inline_python_in_kubernetes(
+        skills_root=skills_root,
+        workspace_state=workspace,
+        inline_code="print('hi')\n",
+        batch_api=FakeBatchApi(),
+        core_api=FakeCoreApi(),
+        sandbox_config=_sandbox_config(),
+    )
+    assert result.mode == "inline"
+    assert result.output_files == []
+
+
+def test_inline_inputs_accept_the_file_tools_root_form() -> None:
+    # The agent's file tools show workspace files as "/name"; real calls use that form.
+    assert _normalize_inline_inputs(["/Monthly Report.xlsx", "/data/a.csv", "b.csv"]) == [
+        "Monthly Report.xlsx", "data/a.csv", "b.csv"
+    ]
+    with pytest.raises(SandboxExecutionError, match="outside the workspace"):
+        _normalize_inline_inputs(["/../secret.txt"])
+    with pytest.raises(SandboxExecutionError, match="INLINE_WORKSPACE_UNAVAILABLE"):
+        _normalize_inline_inputs(["/workspace/a.csv"])
+
+
+def test_inline_missing_file_hint_names_the_staged_path() -> None:
+    error = "Sandbox job 'j' failed.\nSTDERR:\nFileNotFoundError: [Errno 2] No such file or directory: '/Monthly Report.xlsx'"
+    hint = inline_missing_file_hint(error, {"Monthly Report.xlsx": "Monthly Report.xlsx"})
+    assert "Open 'Monthly Report.xlsx'" in hint
+    assert "was not staged" in inline_missing_file_hint(error, {"other.csv": "other.csv"})
+    assert inline_missing_file_hint("Sandbox job 'j' failed.\nSTDERR:\nValueError: bad", {"a.csv": "a.csv"}) == ""
+
+
+@pytest.mark.parametrize(
+    ("output_paths", "staged_path"),
+    [([], "Monthly.csv"), (["reports/Monthly.csv"], "reports/Monthly.csv")],
+)
+def test_inline_pvc_hint_matches_where_nested_input_was_staged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, output_paths: list[str], staged_path: str,
+) -> None:
+    _enable_inline(monkeypatch)
+    skills_root, workspace = _inline_workspace(tmp_path)
+    nested_input = workspace.root_path / "reports" / "Monthly.csv"
+    nested_input.parent.mkdir(parents=True)
+    nested_input.write_text("month,total", encoding="utf-8")
+
+    class FailedBatch(FakeInlineBatchApi):
+        def read_namespaced_job_status(self, *, name: str, namespace: str):
+            return SimpleNamespace(status=SimpleNamespace(succeeded=0, failed=1))
+
+    class MissingFileLogs(FakeCoreApi):
+        def read_namespaced_pod_log(self, **kwargs) -> str:
+            return "FileNotFoundError: [Errno 2] No such file or directory: '/reports/Monthly.csv'"
+
+    def check_staged_file(run_dir: Path) -> None:
+        assert (run_dir / staged_path).read_text(encoding="utf-8") == "month,total"
+
+    with pytest.raises(SandboxExecutionError, match=f"Open '{staged_path}'"):
         run_inline_python_in_kubernetes(
             skills_root=skills_root,
             workspace_state=workspace,
-            inline_code="print('hi')\n",
-            batch_api=FakeBatchApi(),
-            core_api=FakeCoreApi(),
+            inline_code="open('/reports/Monthly.csv')",
+            input_paths=["/reports/Monthly.csv"],
+            output_paths=output_paths,
+            batch_api=FailedBatch(workspace, on_create=check_staged_file),
+            core_api=MissingFileLogs(),
             sandbox_config=_sandbox_config(),
         )
 
@@ -839,7 +900,7 @@ def test_inline_manifest_omits_workspace_mount_and_root_env() -> None:
     mount_paths = {mount["mountPath"] for mount in container["volumeMounts"]}
     env_names = {item["name"] for item in container["env"]}
 
-    assert mount_paths == {"/sandbox"}
+    assert mount_paths == {"/sandbox", "/tmp"}
     assert "/workspace" not in mount_paths
     assert "HELPUDOC_WORKSPACE_ROOT" not in env_names
     assert "HELPUDOC_WORKSPACE_OUTPUT_ROOT" not in env_names
@@ -999,7 +1060,9 @@ def test_inline_rejects_absolute_and_control_output_paths(
     skills_root, workspace = _inline_workspace(tmp_path)
     batch_api = FakeBatchApi()
 
-    with pytest.raises(SandboxExecutionError, match="relative|outside"):
+    # "/etc/passwd" is read inside the workspace ("etc/passwd"), as for declared scripts, so it
+    # is refused as a missing workspace file; the host file is never reachable.
+    with pytest.raises(SandboxExecutionError, match="relative|outside|does not exist: etc/passwd"):
         run_inline_python_in_kubernetes(
             skills_root=skills_root,
             workspace_state=workspace,
@@ -1493,7 +1556,35 @@ def test_inline_tool_advertises_inline_arguments_only_on_enabled_kubernetes_back
 
     assert "inline_code" in tool_obj.args
     assert "output_paths" in tool_obj.args
+    assert "read_only" in tool_obj.args
     assert "timeout_seconds" in tool_obj.args
+
+
+def test_inline_tool_read_only_discards_scratch_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agent.helpudoc_agent.tools.workspace.builtins import skills
+
+    _enable_inline(monkeypatch)
+    monkeypatch.setenv("HELPUDOC_SANDBOX_BACKEND", "kubernetes")
+    skills_root, workspace = _inline_workspace(tmp_path)
+    batch = FakeInlineBatchApi(workspace, writes={"scratch.csv": "temporary"})
+
+    def run_inline(**kwargs):
+        assert kwargs["read_only"] is True
+        return run_inline_python_in_kubernetes(
+            **kwargs, batch_api=batch, core_api=FakeCoreApi(), sandbox_config=_sandbox_config()
+        )
+
+    monkeypatch.setattr(skills, "run_inline_skill_python", run_inline)
+    settings = SimpleNamespace(backend=SimpleNamespace(skills_root=skills_root, plugins_root=None))
+    tool_obj = skills.build_run_skill_python_script_tool(settings, workspace)
+    response = tool_obj.invoke({"inline_code": "print('analysis')", "read_only": True})
+
+    assert "hello from sandbox" in response
+    assert not (workspace.root_path / "scratch.csv").exists()
+    invalid = tool_obj.invoke({"inline_code": "print('analysis')", "read_only": True, "output_paths": ["out.txt"]})
+    assert json.loads(invalid)["errorCode"] == "SKILL_SANDBOX_REQUEST_INVALID"
 
 
 def test_inline_tool_rejects_both_and_neither_modes(
@@ -1567,3 +1658,33 @@ def test_inline_tool_description_explains_enabled_kubernetes_mode(
     assert "private writable /workspace snapshot" in description
     assert "output_paths" in description
     assert "Never use inline_code merely to list, search, or read skill assets" in description
+
+
+@pytest.mark.parametrize("inline", [False, True])
+def test_sandbox_pods_get_a_private_tmp_and_no_service_links(inline: bool) -> None:
+    # LibreOffice needs a writable /tmp for its pipe (the xlsx recalc script failed with
+    # "no valid pipe path found" in testing). It is a size-limited emptyDir, gone with the pod.
+    if inline:
+        manifest = build_inline_sandbox_job_manifest(
+            job_name="job", workspace_id="ws", run_id="inline-abc", timeout_seconds=120,
+            sandbox_config=_sandbox_config(),
+        )
+    else:
+        manifest = build_sandbox_job_manifest(
+            job_name="job", workspace_id="ws", run_id="run", staged_script_name="run.py", args=[],
+            script=SkillSandboxScript(name="run", path="scripts/run.py", sha256="abc", timeout_seconds=10),
+            sandbox_config=_sandbox_config(),
+        )
+    pod_spec = manifest["spec"]["template"]["spec"]
+    container = pod_spec["containers"][0]
+    tmp_mount = [m for m in container["volumeMounts"] if m["mountPath"] == "/tmp"]
+    assert tmp_mount and "subPath" not in tmp_mount[0]
+    tmp_volume = [v for v in pod_spec["volumes"] if v["name"] == tmp_mount[0]["name"]][0]
+    assert tmp_volume["emptyDir"] == {"sizeLimit": SANDBOX_TMP_SIZE_LIMIT}
+    assert "persistentVolumeClaim" not in tmp_volume
+    assert container["securityContext"]["readOnlyRootFilesystem"] is True
+    assert pod_spec["enableServiceLinks"] is False
+
+
+def test_inline_limit_per_agent_run_is_ten() -> None:
+    assert INLINE_MAX_EXECUTIONS_PER_AGENT_RUN == 10

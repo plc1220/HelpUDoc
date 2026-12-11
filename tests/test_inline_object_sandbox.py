@@ -236,9 +236,12 @@ def test_input_extractor_rejects_symlink_members(tmp_path: Path) -> None:
         )
 
 
-def test_object_store_orchestration_publishes_only_after_job_success(
+@pytest.mark.parametrize(("read_only", "output_paths"), [(False, None), (False, []), (True, [])])
+def test_object_store_orchestration_publishes_only_requested_changes_after_job_success(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    read_only: bool,
+    output_paths: list[str] | None,
 ) -> None:
     monkeypatch.setenv("SANDBOX_INLINE_ENABLED", "true")
     skills_root = tmp_path / "skills"
@@ -304,6 +307,7 @@ def test_object_store_orchestration_publishes_only_after_job_success(
             )
             (private / "deck.html").write_text("after", encoding="utf-8")
             (private / "remove.txt").unlink()
+            (private / "scratch.csv").write_text("1,2", encoding="utf-8")
             changed, deleted = compute_workspace_delta(
                 private,
                 control["baseline"],
@@ -312,6 +316,9 @@ def test_object_store_orchestration_publishes_only_after_job_success(
                 max_total_bytes=1024 * 1024,
                 max_file_bytes=1024 * 1024,
             )
+            if read_only:
+                assert changed == []
+                assert deleted == []
             result = tmp_path / "simulated-result.tar"
             create_result_bundle(
                 result,
@@ -344,7 +351,8 @@ def test_object_store_orchestration_publishes_only_after_job_success(
         skills_root=skills_root,
         workspace_state=workspace,
         inline_code="print('simulated by fake job')\n",
-        output_paths=[],
+        output_paths=output_paths,
+        read_only=read_only,
         batch_api=batch,
         core_api=FakeCore(),
         sandbox_config=_config(),
@@ -353,10 +361,12 @@ def test_object_store_orchestration_publishes_only_after_job_success(
 
     assert batch.namespace == "helpudoc-sandbox"
     assert batch.deleted is True
-    assert (workspace_root / "deck.html").read_text(encoding="utf-8") == "after"
-    assert not (workspace_root / "remove.txt").exists()
-    assert [item.path for item in result.output_files] == ["/deck.html"]
-    assert result.deleted_files == ["/remove.txt"]
+    assert (workspace_root / "deck.html").read_text(encoding="utf-8") == ("before" if read_only else "after")
+    assert (workspace_root / "remove.txt").exists() is read_only
+    assert (workspace_root / "scratch.csv").exists() is not read_only
+    assert [item.path for item in result.output_files] == ([] if read_only else ["/deck.html", "/scratch.csv"])
+    assert result.deleted_files == ([] if read_only else ["/remove.txt"])
+    assert result.stdout == '{"status":"ok"}'
     assert len(store.deleted) == 2
 
 

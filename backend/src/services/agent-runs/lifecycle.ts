@@ -1,4 +1,7 @@
 import type { NotificationService } from '../notificationService';
+import { getToolOutputAuditQueue, takeAuditInput } from '../toolOutputAudit';
+import type { ConversationArchive } from '../conversationArchive';
+import { capToolEventPayload, capToolEventText } from '../../lib/toolEventSummary';
 import { createHash, randomUUID } from 'crypto';
 import { isFrontendSlidesEditExistingRun, slideEditArtifactCandidates } from './slideEditIntent';
 import type { IncomingMessage } from 'http';
@@ -80,6 +83,12 @@ type StartRunParams = {
   userPrompt?: string;
   /** Files the user @-referenced for this turn. */
   taggedFileRefs?: Array<{ fileId: number; version?: number; name?: string }>;
+  /**
+   * Earlier messages of the user's own conversation (conversationArchive.ts). Kept in
+   * memory for this run only: serializeRunContext does not write it to Redis, so a resumed
+   * or recovered run has none.
+   */
+  conversationArchive?: ConversationArchive;
 };
 
 type RunPendingInterrupt = {
@@ -182,7 +191,9 @@ type PersistedRunMeta = Omit<RunMeta, 'pendingInterrupt' | 'interactionGateState
 };
 
 const STREAM_TTL_SECONDS = 60 * 60 * 24; // 24h
-const DEFAULT_RESUMED_RUN_IDLE_TIMEOUT_MS = 2 * 60 * 1000;
+// Ten minutes, not two: after an answered question a Pro step on a long chat can think for
+// minutes without a token, and the run was failed as stalled.
+const DEFAULT_RESUMED_RUN_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
 const RESUMED_RUN_IDLE_TIMEOUT_MS = (() => {
   const raw = Number(process.env.AGENT_RESUME_IDLE_TIMEOUT_MS || '');
   return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_RESUMED_RUN_IDLE_TIMEOUT_MS;
@@ -2563,15 +2574,59 @@ export const normalizeWorkflowActionEvent = (value: unknown): WorkflowActionEven
   };
 };
 
-const buildTerminalConversationSummary = (status: AgentRunStatus, error?: string): string => {
+// The first match wins. Each pattern matches the text the agent or this file produces.
+const PLAIN_RUN_ERRORS: Array<[RegExp, string]> = [
+  [/recursion limit/i,
+    'Lumo reached its work limit for this request before it could finish. Ask for a smaller part, or send "continue".'],
+  [/Error calling model .*\((Too Many Requests|Service Unavailable|Internal Server Error|Bad Gateway|Gateway Timeout)\)|RESOURCE_EXHAUSTED|\b(429|503) /i,
+    'Gemini, the AI model Lumo uses, is busy or unavailable right now. Please send your message again in a minute.'],
+  [/Failed to commit generated workspace files/i,
+    'Lumo could not save the files from this answer. Please send your message again.'],
+  [/Agent run stalled without a terminal event/i,
+    'Lumo stopped responding before it finished. Please send your message again.'],
+  [/Agent stalled after human clarification/i,
+    'Lumo did not continue after your answer. Please send your answer again as a new message.'],
+  [/Clarification response was not consumed/i,
+    'Lumo asked the same question again after your answer, so it stopped. Please reply with your answer in a new message.'],
+  [/Unable to reach the agent service|ECONNRESET|EPIPE|socket hang up|Agent stream (aborted|closed) before completion/i,
+    'Lumo lost its connection or was restarted during this request. Please send your message again.'],
+];
+
+/** What the user reads for an error whose own text only helps an engineer. The error stays in the run record. */
+export const plainRunError = (error?: string): string => {
+  const text = (error || '').trim();
+  const plain = PLAIN_RUN_ERRORS.find(([pattern]) => pattern.test(text));
+  return plain ? plain[1] : text;
+};
+
+/** The saved reply when a run's answer was written but its end step (saving files, a deck check) failed. */
+export const textAfterCompletionFailure = (assistantText: string, error: string): string => {
+  const note = `The run did not complete: ${plainRunError(error)}`;
+  return assistantText.trim() ? `${assistantText.trimEnd()}\n\n---\n*${note}*` : note;
+};
+
+/** A run that produced something the user can see does not need a written reply. */
+export const buildTerminalConversationSummary = (
+  status: AgentRunStatus,
+  error?: string,
+  snapshot: Pick<ConversationRunSnapshot, 'toolEvents' | 'workflowActions' | 'pendingInterrupt'> = {},
+): string => {
   if (status === 'completed') {
-    return 'Completed successfully.';
+    const visibleResult = Boolean(
+      snapshot.pendingInterrupt
+      || snapshot.workflowActions?.length
+      || snapshot.toolEvents?.some((event) => event.outputFiles?.length),
+    );
+    return visibleResult
+      ? 'Completed successfully.'
+      : 'Lumo finished without writing a reply. Please send your message again.';
   }
   if (status === 'cancelled') {
     return 'The run was stopped.';
   }
   if (status === 'failed') {
-    return error?.trim() ? `The run failed: ${error.trim()}` : 'The run failed.';
+    const reason = plainRunError(error);
+    return reason ? `The run failed: ${reason}` : 'The run failed.';
   }
   return '';
 };
@@ -2589,7 +2644,7 @@ const persistRunConversationMessage = async (
   const assistantText = snapshot.assistantText?.trim() ? snapshot.assistantText : '';
   const terminalSummary =
     !assistantText && (status === 'completed' || status === 'failed' || status === 'cancelled')
-      ? buildTerminalConversationSummary(status, snapshot.error)
+      ? buildTerminalConversationSummary(status, snapshot.error, snapshot)
       : '';
   const text = assistantText || terminalSummary;
   const metadata: ConversationMessageMetadata = {
@@ -3763,7 +3818,6 @@ async function runAgentRunWorker(
   let processingQueue: Promise<void> = Promise.resolve();
   let activeToolCalls = 0;
   let lastRealActivityAt = Date.now();
-  const skillSandboxFailureCounts = new Map<string, number>();
   let assistantText = '';
   let thinkingText = '';
   let conversationRunPolicy: ConversationRunPolicy | undefined;
@@ -4205,8 +4259,10 @@ async function runAgentRunWorker(
     await updateConversationFromRun(
       effectiveStatus === 'queued' ? 'running' : effectiveStatus,
       {
+        // A finished answer is kept; only the failure is added. Replacing it lost the answer
+        // when the files could not be saved after the run.
         ...(completionFailureReplacesAssistantText && effectiveError
-          ? { assistantText: `The run did not complete: ${effectiveError}` }
+          ? { assistantText: textAfterCompletionFailure(assistantText, effectiveError) }
           : {}),
         error: effectiveError,
         ...(implicitInput.awaiting ? { implicitInput } : {}),
@@ -4366,8 +4422,13 @@ async function runAgentRunWorker(
     await stopAtInterrupt(interruptPayload);
   };
 
-  const processParsedLine = async (line: string): Promise<'continue' | 'stop'> => {
-    const rawParsed = parseLine(line);
+  const processParsedLine = async (incomingLine: string): Promise<'continue' | 'stop'> => {
+    const rawParsed = parseLine(incomingLine);
+    // The full code of a code-running tool goes to the audit bucket only. It is removed
+    // here, before the event reaches the stream, the browser, message metadata or telemetry.
+    const hadAuditInput = rawParsed !== null && 'auditInput' in rawParsed;
+    const auditInput = takeAuditInput(rawParsed);
+    const line = hadAuditInput ? JSON.stringify(rawParsed) : incomingLine;
     const parsed = rawParsed
       ? safeTelemetryForPersistence(rawParsed) as Record<string, unknown>
       : null;
@@ -4480,7 +4541,6 @@ async function runAgentRunWorker(
       }
     }
     if (parsed?.type === 'tool_start' || parsed?.type === 'tool_end' || parsed?.type === 'tool_error') {
-      let repeatedSkillSandboxFailure = '';
       if (parsed.type === 'tool_start') {
         activeToolCalls += 1;
         toolCallCount += 1;
@@ -4495,15 +4555,6 @@ async function runAgentRunWorker(
       if (parsed.type === 'tool_error') {
         activeToolCalls = Math.max(0, activeToolCalls - 1);
         toolErrorCount += 1;
-        if (parsed.name === 'run_skill_python_script') {
-          const signature = `${coerceText(parsed.name).trim()}\u0000${coerceText(parsed.content).trim()}`;
-          const failureCount = (skillSandboxFailureCounts.get(signature) || 0) + 1;
-          skillSandboxFailureCounts.set(signature, failureCount);
-          if (failureCount >= 2) {
-            repeatedSkillSandboxFailure =
-              'Agent stopped because the skill sandbox returned the same terminal error twice. Retrying the same request cannot succeed.';
-          }
-        }
       }
       if (parsed.type === 'tool_end') {
         activeToolCalls = Math.max(0, activeToolCalls - 1);
@@ -4517,6 +4568,9 @@ async function runAgentRunWorker(
         }
       }
       eventIndex += 1;
+      const eventType = parsed.type === 'tool_start' ? 'start' : parsed.type === 'tool_end' ? 'end' : 'error';
+      const content = typeof parsed.content === 'string' ? parsed.content : undefined;
+      const eventAt = new Date().toISOString();
       if (runTelemetryService && typeof parsed.name === 'string' && parsed.name.trim()) {
         try {
           await runTelemetryService.appendToolEvent({
@@ -4527,36 +4581,37 @@ async function runAgentRunWorker(
             turnId: params.turnId,
             eventIndex,
             toolName: parsed.name.trim(),
-            eventType:
-              parsed.type === 'tool_start'
-                ? 'start'
-                : parsed.type === 'tool_end'
-                  ? 'end'
-                  : 'error',
-            summary: typeof parsed.content === 'string' ? parsed.content : undefined,
+            eventType,
+            // Keep the redacted full result in Postgres until the archive confirms it.
+            // Tool inputs retain their existing previews; raw code is audit-bucket only.
+            summary: eventType === 'start' && content !== undefined ? capToolEventText(content) : content,
             outputFiles: parsed.outputFiles,
-            payload: parsed,
-            eventAt: new Date().toISOString(),
+            payload: eventType === 'start' ? capToolEventPayload(parsed) : parsed,
+            eventAt,
           });
-        } catch (telemetryError) {
-          console.error('Failed to append agent run tool event', {
-            runId,
-            eventIndex,
-            error: safeErrorForLog(telemetryError),
-          });
+        } catch {
+          // Database errors can embed the SQL bindings, including the result itself.
+          console.error('Failed to append agent run tool event', { runId, eventIndex });
         }
       }
-      if (repeatedSkillSandboxFailure) {
-        loopErrorMessage = repeatedSkillSandboxFailure;
-        await appendStreamEvent(
+      // The optional archive upload runs in the background. A rejected enqueue,
+      // failed upload, or failed index update leaves the Postgres fallback intact.
+      const auditContent = eventType === 'start' ? auditInput : content;
+      if (typeof parsed.name === 'string' && parsed.name.trim() && auditContent) {
+        getToolOutputAuditQueue(async (record, stored) => {
+          await runTelemetryService?.recordToolOutputAudit(record, stored);
+        })?.enqueue({
           runId,
-          JSON.stringify(normalizeInterruptPayloadRecord(parsed)),
-        );
-        await appendStreamEvent(runId, JSON.stringify({ type: 'error', message: loopErrorMessage }));
-        if (upstream && !upstream.destroyed) {
-          upstream.destroy();
-        }
-        return 'stop';
+          eventIndex,
+          workspaceId: params.workspaceId,
+          userId: params.userId,
+          conversationId: params.conversationId,
+          turnId: params.turnId,
+          toolName: parsed.name.trim(),
+          eventType,
+          eventAt,
+          content: auditContent,
+        });
       }
     }
     if (parsed?.type === 'tool_end' && parsed.name === 'workflow_action') {
@@ -4710,6 +4765,7 @@ async function runAgentRunWorker(
         })
       : await agentStreamClient.runAgentStream(params.persona, params.workspaceId, params.prompt, params.history, {
           forceReset: params.forceReset,
+          conversationArchive: params.conversationArchive,
           signal: controller.signal,
           authToken: params.authToken,
           messageContent: params.messageContent,

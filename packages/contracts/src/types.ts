@@ -56,6 +56,8 @@ export interface File {
   path?: string;
   mimeType?: string | null;
   publicUrl?: string | null;
+  sourceProvider?: string | null;
+  sourceExternalId?: string | null;
   content?: string;
   version?: number;
   currentVersionId?: string | null;
