@@ -26,6 +26,8 @@ All four images always share one tag, the source commit sha.
 
 Edit `infra/zaku/k8s` on `master` like any other code. Don't commit to `zaku-deploy`. Only Jenkins writes it, and its next deploy replaces the whole folder.
 
+Argo CD renders `infra/zaku/k8s` with Kustomize. When you add a manifest file, also add it to `resources:` in `infra/zaku/k8s/kustomization.yaml`. Otherwise nothing deploys it, and no error is shown.
+
 The image tags in `infra/zaku/k8s` on `master` are old on purpose. Jenkins sets the real tags on `zaku-deploy`. Don't update them by hand. If a merge conflicts on a tag, either side is fine.
 
 Some objects aren't in git and are created by hand on the cluster: Secret `helpudoc-secrets`, ConfigMap `helpudoc-config`, and the Harbor pull Secret `harbor-pull`. If your change reads a new key from `helpudoc-secrets` or `helpudoc-config`, ask whoever runs zaku to add the key before you merge. A missing key that isn't marked `optional: true` stops the pod from starting.
