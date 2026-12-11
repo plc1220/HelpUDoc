@@ -27,8 +27,16 @@ spec:
             - -c
             - |
               set -eu
-              if [ -f /pvc-skills/research/SKILL.md ]; then
-                echo "seed-skills: PVC already has skills; skipping."
+              research=/pvc-skills/research/SKILL.md
+              if [ -f "$research" ]; then
+                # Upgrade the bundled Zaku skill only when the file still matches its original contents.
+                original=fc55545dbfb0ef533fda068df9df12eb7602fe8bd803bc3b242a094b95d1f698
+                if printf '%s  %s\n' "$original" "$research" | sha256sum -c --status; then
+                  cp -p "$research" "$research.pre-web-retrieval"
+                  cp -p /app/skills-source/research/SKILL.md "$research.new"
+                  mv -f "$research.new" "$research"
+                  echo "seed-skills: upgraded the bundled research skill for web retrieval."
+                fi
                 exit 0
               fi
               echo "seed-skills: copying from image to PVC..."
@@ -512,6 +520,12 @@ spec:
                 secretKeyRef:
                   name: helpudoc-secrets
                   key: POSTGRES_PASSWORD
+            - name: WEB_SEARCH_PROVIDER
+              value: websearchfree
+            - name: WEBSEARCHFREE_BASE_URL
+              value: http://websearchfree:8080
+            - name: WEBSEARCHFREE_SEARCH_BACKEND
+              value: searxng
             - name: GEMINI_SEARCH_HTTP_TIMEOUT_SECONDS
               valueFrom:
                 configMapKeyRef:
