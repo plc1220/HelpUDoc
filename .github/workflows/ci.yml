@@ -56,6 +56,10 @@ jobs:
               - 'infra/cloudbuild.yaml'
               - 'tests/test_agent_*.py'
               - 'tests/test_mcp_binding.py'
+              - 'tests/test_web_search_provider.py'
+              - 'tests/test_google_search_tool.py'
+              - 'tests/test_structured_web_sources.py'
+              - 'tests/test_hitl_plan_approval_config.py'
               - 'tests/test_tool_factory.py'
               - 'tests/test_skill_sandbox.py'
               - 'tests/test_inline_object_sandbox.py'
@@ -246,6 +250,11 @@ jobs:
             tests/test_agent_import_smoke.py \
             tests/test_agent_configuration.py \
             tests/test_mcp_binding.py \
+            tests/test_web_search_provider.py \
+            tests/test_google_search_tool.py \
+            tests/test_structured_web_sources.py \
+            tests/test_hitl_plan_approval_config.py \
+            agent/tests/test_published_workspace_write_guard.py \
             tests/test_tool_factory.py \
             tests/test_skill_sandbox.py \
             tests/test_inline_object_sandbox.py \
