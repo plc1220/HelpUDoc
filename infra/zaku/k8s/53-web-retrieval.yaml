@@ -1,0 +1,244 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: searxng-settings
+  namespace: helpudoc
+data:
+  settings.yml: |
+    use_default_settings:
+      engines:
+        keep_only: [brave, duckduckgo, wikipedia]
+    server:
+      limiter: false
+      public_instance: false
+    search:
+      formats: [html, json]
+    outgoing:
+      request_timeout: 4.0
+      max_request_timeout: 6.0
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: searxng
+  namespace: helpudoc
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: searxng
+  template:
+    metadata:
+      labels:
+        app: searxng
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: searxng
+          # SearXNG 2026.12.6-410179429
+          image: ghcr.io/searxng/searxng@sha256:649ac027b32c7175cd21f7dfb52d2aac208a4366d8fdb5df9861320b8c377581
+          command: [/bin/sh, -ec]
+          args:
+            - |
+              export SEARXNG_SECRET="$(head -c 32 /dev/urandom | base64)"
+              exec /usr/local/searxng/entrypoint.sh
+          env:
+            - name: SEARXNG_SETTINGS_PATH
+              value: /config/settings.yml
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 15
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+          volumeMounts:
+            - name: settings
+              mountPath: /config
+              readOnly: true
+      volumes:
+        - name: settings
+          configMap:
+            name: searxng-settings
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: searxng
+  namespace: helpudoc
+spec:
+  selector:
+    app: searxng
+  ports:
+    - port: 8080
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: websearchfree
+  namespace: helpudoc
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: websearchfree
+  template:
+    metadata:
+      labels:
+        app: websearchfree
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: websearchfree
+          # WebSearchFree v0.5.0
+          image: ghcr.io/drmikecrypto/websearchfree@sha256:1bec00086fb1f8f3711d445b27062dbcd013a27f788a5c11b1130b2356192e6c
+          env:
+            - name: WSF_SEARX_URL
+              value: http://searxng:8080
+            - name: WSF_NO_UPDATE_CHECK
+              value: "1"
+            - name: HOME
+              value: /tmp
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 15
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              cpu: "1"
+              memory: 384Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            runAsUser: 65534
+            capabilities:
+              drop: [ALL]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: websearchfree
+  namespace: helpudoc
+spec:
+  selector:
+    app: websearchfree
+  ports:
+    - port: 8080
+      targetPort: http
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: websearchfree-from-app
+  namespace: helpudoc
+spec:
+  podSelector:
+    matchLabels:
+      app: websearchfree
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: helpudoc-app
+      ports:
+        - {protocol: TCP, port: 8080}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: searxng-from-websearchfree
+  namespace: helpudoc
+spec:
+  podSelector:
+    matchLabels:
+      app: searxng
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: websearchfree
+      ports:
+        - {protocol: TCP, port: 8080}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: websearchfree-to-searxng
+  namespace: helpudoc
+spec:
+  podSelector:
+    matchLabels:
+      app: websearchfree
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: searxng
+      ports:
+        - {protocol: TCP, port: 8080}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: web-retrieval-public-egress
+  namespace: helpudoc
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app
+        operator: In
+        values: [searxng, websearchfree]
+  policyTypes: [Egress]
+  egress:
+    - to:
+        # Zaku injects this node-local resolver into pod resolv.conf.
+        - ipBlock:
+            cidr: 169.254.25.10/32
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8,
+                     169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.0.2.0/24,
+                     192.88.99.0/24, 192.168.0.0/16, 198.18.0.0/15, 198.51.100.0/24,
+                     203.0.113.0/24, 224.0.0.0/4, 240.0.0.0/4]
+      ports:
+        - {protocol: TCP, port: 80}
+        - {protocol: TCP, port: 443}
