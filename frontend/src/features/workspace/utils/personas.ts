@@ -18,6 +18,9 @@ export const DEFAULT_PERSONAS: AgentPersona[] = [
     displayName: 'Pro',
     description: 'Gemini 3 Pro (Preview)',
   },
+];
+
+const ZENOVA_PERSONAS: AgentPersona[] = [
   {
     name: 'qwen-4',
     displayName: 'Qwen 4',
@@ -32,7 +35,16 @@ export const DEFAULT_PERSONAS: AgentPersona[] = [
 
 export const LANDING_PERSONA_ORDER = ['lite', 'fast', 'pro'];
 
+export function deploymentPersonas(profile: unknown): AgentPersona[] {
+  if (profile && typeof profile === 'object' && 'zenovaEnabled' in profile && profile.zenovaEnabled === true) {
+    return [...DEFAULT_PERSONAS, ...ZENOVA_PERSONAS];
+  }
+  return DEFAULT_PERSONAS;
+}
+
 export const normalizePersonaName = (name: string): string => {
   const normalized = String(name || '').trim().toLowerCase();
-  return DEFAULT_PERSONAS.some((persona) => persona.name === normalized) ? normalized : DEFAULT_PERSONA_NAME;
+  const known = DEFAULT_PERSONAS.some((persona) => persona.name === normalized)
+    || ZENOVA_PERSONAS.some((persona) => persona.name === normalized);
+  return known ? normalized : DEFAULT_PERSONA_NAME;
 };

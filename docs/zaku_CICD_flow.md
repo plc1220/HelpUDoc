@@ -6,27 +6,11 @@ The build history, the setup commands and the reasons behind each choice are in 
 
 ## What happens after you merge
 
-Every merge to `master` goes live on zaku. Nobody approves the deploy.
+Jenkins polls `master` and builds or reuses images. Polling runs can smoke-test new images and leave `zaku-deploy` unchanged.
 
-```
-merge to master
-  -> Jenkins on zaku polls GitHub every 5 min and takes the newest commit
-  -> did backend, frontend, agent, packages, skills, plugins or .dockerignore
-     change since the images that run now?
-       yes: build the four images, push them to Harbor with tag <commit sha>,
-            run the smoke tests (about 10 to 15 min)
-       no:  keep the images that run now
-  -> Jenkins copies infra/zaku/k8s from that commit, sets the image tags,
-     and commits it to branch zaku-deploy
-  -> Argo CD polls zaku-deploy every 3 min and applies it to the cluster
-  -> helpudoc-app restarts, down for about 3 min
-```
+To release, the Zaku release owner runs **Build with Parameters** and enters the full approved `master` commit in `PROMOTE_SHA`. Jenkins checks that it has checked out that exact commit and that GitHub Actions reports successful `CI status` and `gitleaks` checks for it. If images changed, Jenkins builds and smoke-tests them before publishing. It copies the approved manifests and image tags to `zaku-deploy`, and Argo CD applies that revision.
 
-A code change takes about 20 minutes from merge to running. A YAML-only change takes about 9. A docs-only merge runs Jenkins for about a minute and deploys nothing.
-
-If the build or the smoke tests fail, nothing from that commit goes live, its YAML included. The next merge tries again with everything up to that point.
-
-Jenkins runs one build at a time. Merges that land during a build go out together in the next run.
+Restrict promotion runs to the agreed release owners in Jenkins. Before switching the active job to `master`, run a build with `PROMOTE_SHA` blank and verify `zaku-deploy` stays at its previous tip.
 
 ## What makes Jenkins build new images
 
@@ -57,7 +41,7 @@ Argo CD applies what's in git and nothing more. Prune and self-heal are off.
 ## Rolling back
 
 - Fastest: `git revert` the latest commit on `zaku-deploy` and push. Argo CD applies it within 3 minutes. Then fix or revert the change on `master` too, or the next deploy brings it back.
-- Normal: revert the commit on `master`. It goes out like any other merge.
+- Normal: revert the change on `master` and promote the new commit after its checks pass.
 
 Every image Jenkins has built stays in Harbor, so an older tag still pulls.
 
@@ -80,7 +64,7 @@ The repo is public, so these stay on the cluster:
 
 ## Known limits
 
-- The Qwen 4 and Qwen Image 2.1 personas appear in the model dropdown everywhere, but the Zenova gateway is only reachable from zaku. On GKE and in local dev, picking them fails.
+- The frontend displays the Qwen personas when the deployment profile enables Zenova. The default profile keeps them hidden. Zaku supplies its profile via the frontend ConfigMap.
 - The smoke tests check the agent and sandbox images only. A broken backend or frontend image still deploys.
 - Builds have no time limit.
 - Harbor keeps every image. Each build adds four images and build cache.

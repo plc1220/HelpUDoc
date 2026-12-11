@@ -9,17 +9,18 @@ def DEPLOY_BRANCH = 'zaku-deploy'
 // Every path the four Dockerfiles copy from. A commit that changes none of
 // them reuses the images that are live now.
 def IMAGE_INPUTS = 'backend frontend agent packages skills plugins .dockerignore'
-// Pushes to zaku-deploy with the github-helpudoc credential. Set to false to
-// build, push and smoke-test the images without deploying anything.
-def WRITE_DEPLOY = true
 
 // properties() replaces the job's settings on every run, so the poll trigger
 // lives here. A trigger set in the job UI would disappear after the first run.
 properties([
     disableConcurrentBuilds(),
     pipelineTriggers([pollSCM('H/5 * * * *')]), //MEAT: how often Jenkins checks git
-    parameters([booleanParam(name: 'FORCE_BUILD', defaultValue: false,
-        description: 'Build new images even if no image input changed, for example after a Jenkinsfile change to the build')]),
+    parameters([
+        booleanParam(name: 'FORCE_BUILD', defaultValue: false,
+            description: 'Build new images even if the image inputs are unchanged.'),
+        string(name: 'PROMOTE_SHA', defaultValue: '', trim: true,
+            description: 'Release owner only. Enter the full approved master SHA to publish after required checks pass. Leave blank for build and smoke tests only.'),
+    ]),
 ])
 
 def buildPod = '''
@@ -90,6 +91,7 @@ def src = ''        // the source commit this run deploys
 def srcBranch = ''
 def tag = ''        // the image tag the deploy uses: src if built, else the live tag
 def needBuild = false
+def approvedSha = (params.PROMOTE_SHA ?: '').trim()
 
 podTemplate(yaml: buildPod) {
     node(POD_LABEL) {
@@ -97,6 +99,9 @@ podTemplate(yaml: buildPod) {
             def scmVars = checkout(scm)
             src = scmVars.GIT_COMMIT
             srcBranch = scmVars.GIT_BRANCH
+            if (approvedSha && (srcBranch != 'origin/master' || approvedSha != src)) {
+                error('Promotion requires the approved full SHA of the exact master checkout.')
+            }
             // The live tag is the backend tag on the deploy branch. All four
             // images always share one tag. Empty if the branch doesn't exist yet.
             def live = sh(returnStdout: true, script: """
@@ -170,7 +175,28 @@ spec:
 // Argo CD only reads git, so deploying means a commit on the deploy branch.
 // A failed build or smoke test stops the run before this, so nothing from
 // that source commit goes live, its YAML included.
-if (WRITE_DEPLOY) {
+if (approvedSha) {
+    podTemplate(yaml: '''
+apiVersion: v1
+kind: Pod
+spec:
+  containers:
+    - name: release-check
+      image: python:3.13-slim
+      command: ["sleep", "infinity"]
+''') {
+        node(POD_LABEL) {
+            stage('Verify required GitHub checks') {
+                checkout scm
+                withEnv(["SRC=${src}"]) {
+                    sh 'git checkout --detach "$SRC"'
+                    container('release-check') {
+                        sh 'python infra/zaku/cicd/check-release.py "$SRC"'
+                    }
+                }
+            }
+        }
+    }
     podTemplate {
         node(POD_LABEL) {
             stage('Write zaku-deploy') {
