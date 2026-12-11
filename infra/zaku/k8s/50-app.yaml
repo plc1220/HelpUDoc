@@ -31,7 +31,7 @@ spec:
               if [ -f "$research" ]; then
                 # Upgrade the bundled Zaku skill only when the file still matches its original contents.
                 original=fc55545dbfb0ef533fda068df9df12eb7602fe8bd803bc3b242a094b95d1f698
-                if printf '%s  %s\n' "$original" "$research" | sha256sum -c --status; then
+                if [ "$(sha256sum "$research" | cut -d ' ' -f 1)" = "$original" ]; then
                   cp -p "$research" "$research.pre-web-retrieval"
                   cp -p /app/skills-source/research/SKILL.md "$research.new"
                   mv -f "$research.new" "$research"
