@@ -1,0 +1,23 @@
+# Lists every manifest in this folder, unchanged. Argo CD renders the folder
+# with Kustomize because this file exists, and infra/zaku/k8s-dev reuses it.
+# A new manifest here must be added to this list, or nothing deploys it.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - 00-namespace.yaml
+  - 02-sandbox-namespace.yaml
+  - 03-runtimeclass.yaml
+  - 30-storage.yaml
+  - 40-postgres.yaml
+  - 41-redis.yaml
+  - 43-rustfs-setup.yaml
+  - 44-clickhouse.yaml
+  - 45-langfuse.yaml
+  - 47-rustfs.yaml
+  - 49-skill-sandbox.yaml
+  - 50-app.yaml
+  - 51-aws-pricing-mcp.yaml
+  - 52-daily-reflection-cron.yaml
+  - 60-frontend.yaml
+  - 70-caddy.yaml
+  - 71-ingress.yaml
