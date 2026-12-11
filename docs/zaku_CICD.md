@@ -590,7 +590,7 @@ Once nothing pulls from GCR, remove `zaku-registry-pull` from `00-namespace.yaml
 
 One GCR ref lives outside git: `HELPUDOC_SANDBOX_IMAGE` in the hand-made ConfigMap `helpudoc-config` (see the step 3 BACKLOG entry). Move it to Harbor before removing the secret. Open question for step 4: set it in `50-app.yaml` to the agent image, like `HELPUDOC_INLINE_SANDBOX_IMAGE`, so Jenkins sets its tag with every deploy. GKE's `deploy-gke.yml` does the same by patching the ConfigMap with the new agent image.
 
-After `chore/zaku-cicd` merges to `master`, set the Branch Specifier in the Jenkins job to `*/master`. Argo CD stays on `zaku-deploy`, and Jenkins keeps the same token.
+After the promotion gate is on `master`, test a build from `master` with `PROMOTE_SHA` blank. Confirm the build leaves `zaku-deploy` unchanged before switching the active Jenkins job to `*/master`. Argo CD continues to watch `zaku-deploy`. See [the promotion flow](zaku_CICD_flow.md).
 
 Test for step 5:
 

@@ -112,6 +112,7 @@ import {
   DEFAULT_PERSONA_NAME,
   DEFAULT_PERSONAS,
   LANDING_PERSONA_ORDER,
+  deploymentPersonas,
   normalizePersonaName,
 } from './utils/personas';
 import type {
@@ -1071,7 +1072,25 @@ export default function WorkspacePage() {
     window.addEventListener('helpudoc-open-collaboration-object', handler as EventListener);
     return () => window.removeEventListener('helpudoc-open-collaboration-object', handler as EventListener);
   }, [selectedWorkspace]);
-  const personas = DEFAULT_PERSONAS;
+  const [personas, setPersonas] = useState(DEFAULT_PERSONAS);
+  useEffect(() => {
+    const controller = new AbortController();
+    async function loadDeploymentProfile() {
+      try {
+        const response = await fetch('/deployment-profile.json', {
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        if (!response.ok) return;
+        const profile: unknown = await response.json();
+        if (!controller.signal.aborted) setPersonas(deploymentPersonas(profile));
+      } catch {
+        // Optional deployment features stay hidden when the profile is unavailable.
+      }
+    }
+    void loadDeploymentProfile();
+    return () => controller.abort();
+  }, []);
   const [selectedPersona, setSelectedPersona] = useState(DEFAULT_PERSONA_NAME);
   const [isEditMode, setIsEditMode] = useState(false);
   const [canvasZoom, setCanvasZoom] = useState(1);
